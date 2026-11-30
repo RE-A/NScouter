@@ -22,10 +22,10 @@ use crate::scouter::dictionary::TextCache;
 
 /// 놀고 있는 조회용 연결을 콜렉터마다 몇 개까지 들고 있을지.
 ///
-/// 동시에 도는 주기 조회는 액티브 서비스(2초)·서비스 그룹(10초)·토폴로지(15초)·
-/// 타임라인(30초, 카운터 4개) 정도다. 겹쳐도 서넛이라 이만큼이면 기다릴 일이 없고,
-/// 더 들고 있어 봐야 콜렉터 쪽 소켓만 잡아 둔다.
-const MAX_IDLE_QUERY_CONNS: usize = 4;
+/// **동시 조각 수의 상한(16, 설정 «콜렉터 요청»)과 같게 둔다.** 과거 조회는 조각을 동시에 묻고 페이지마다
+/// 연결을 빌렸다 돌려주는데, 예전 값 4 로는 8조각이면 돌려준 것 중 넷을 버려 **페이지마다 조각 절반이
+/// 새로 접속·로그인했다**(왕복 1 → 3). 남겨 둔 연결은 콜렉터 소켓 하나씩이라 많아야 16개다.
+const MAX_IDLE_QUERY_CONNS: usize = 16;
 
 /// 붙을 콜렉터 하나 — 화면의 서버 프로필에서 온다
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -174,9 +174,16 @@ impl CollectorLink {
         if !self.is_connected().await {
             return Err(format!("연결되지 않음 ({})", self.name));
         }
-        let mut conn = ScouterConnection::connect(&self.host, self.port).map_err(|e| format!("조회용 연결 실패: {e}"))?;
-        conn.login(&self.user, &self.pass).map_err(|e| format!("조회용 로그인 실패: {e}"))?;
-        Ok(conn)
+        // 접속·로그인은 막히는 호출이다 — 실행기 일꾼에서 그대로 부르면 조각 여럿이 한꺼번에 붙을 때 일꾼이 묶여
+        // 실시간 스트림 같은 다른 일까지 밀렸다. 막혀도 되는 스레드로 넘긴다
+        let (host, port, user, pass) = (self.host.clone(), self.port, self.user.clone(), self.pass.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut conn = ScouterConnection::connect(&host, port).map_err(|e| format!("조회용 연결 실패: {e}"))?;
+            conn.login(&user, &pass).map_err(|e| format!("조회용 로그인 실패: {e}"))?;
+            Ok(conn)
+        })
+        .await
+        .map_err(|e| format!("조회용 연결 작업 실패: {e}"))?
     }
 
     /// 다 쓴 연결을 돌려준다.
@@ -383,6 +390,29 @@ mod tests {
     fn 이름_표지를_떼어_낸다() {
         assert_eq!(split_tag("/shop/app @QA"), ("/shop/app", Some("QA")));
         assert_eq!(split_tag("/shop/app"), ("/shop/app", None));
+    }
+
+    // 과거 조회는 조각 8개가 동시에 연결을 빌린다. 돌려준 것을 다 남겨야 다음 페이지가 새로 접속·로그인하지 않는다
+    // (예전 상한 4 에서는 넷을 버려 페이지마다 조각 절반이 다시 붙었다)
+    #[tokio::test]
+    async fn 조각_여덟이_돌려준_조회용_연결을_모두_남긴다() {
+        let srv = crate::scouter::mock_server::MockServer::start().expect("가짜 콜렉터");
+        let t = ConnectTarget { name: "m".into(), host: "127.0.0.1".into(), port: srv.port, user: "admin".into(), pass: "admin".into() };
+        let l = std::sync::Arc::new(CollectorLink::new(0, &t));
+        l.reconnect().await.expect("접속");
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(l.acquire_query_conn().await.expect("조회용 연결"));
+        }
+        for c in held {
+            l.release_query_conn(c).await;
+        }
+        assert_eq!(l.query_pool.lock().await.len(), 8);
+        // 다시 빌리면 새로 붙지 않고 남겨 둔 것에서 나온다
+        let again = l.acquire_query_conn().await.expect("다시");
+        assert_eq!(l.query_pool.lock().await.len(), 7);
+        l.release_query_conn(again).await;
+        srv.stop();
     }
 
     fn link(name: &str) -> std::sync::Arc<CollectorLink> {

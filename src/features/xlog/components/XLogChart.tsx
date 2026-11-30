@@ -1,6 +1,6 @@
 // src/features/xlog/components/XLogChart.tsx
 
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useXLogCanvas } from '../hooks/useXLogCanvas';
 import { useXLogStream } from '../hooks/useXLogStream';
@@ -175,6 +175,20 @@ export const XLogChart = memo(function XLogChart({
   // 좌우로 옮기면 **모자란 쪽만** 받는다(planFetch). 예전에는 창이 벗어날 때마다
   // 구간 전체를 다시 받아서, 조금만 옮겨도 수만 건을 처음부터 끌어왔다.
   const past = usePastXLog(pastRange, objHashes);
+  /**
+   * 다 받은 뒤 잠깐 «N건 · S초» 를 적는다 — 과거 조회가 빨라졌는지 느려졌는지 사람이 견줄 근거가 없었다
+   * (설정 «과거 조회 — 동시 조각» 을 바꿔 가며 잰다). 몇 초 뒤 거둔다 — 그림을 가리지 않게
+   */
+  const [pastDone, setPastDone] = useState<{ loaded: number; ms: number } | null>(null);
+  const doneMs = past.progress?.done ? past.progress.elapsedMs : null;
+  useEffect(() => {
+    if (doneMs === null || past.loading) return;
+    setPastDone({ loaded: past.progress?.loaded ?? 0, ms: doneMs });
+    const id = setTimeout(() => setPastDone(null), 6_000);
+    return () => clearTimeout(id);
+    // 끝난 순간 한 번 — 건수는 그때의 값을 쓴다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doneMs, past.loading]);
 
   /**
    * **실시간에서도 과거를 받는다.**
@@ -522,6 +536,13 @@ export const XLogChart = memo(function XLogChart({
           </div>
         )}
 
+        {isPast && !past.loading && !past.error && pastDone && !past.progress?.truncated && (
+          <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded border border-line bg-overlay/90 px-3 py-1 text-micro text-fg-muted shadow">
+            <span className="tnum font-mono text-fg">{pastDone.loaded.toLocaleString()}</span>
+            {t('건')} · <span className="tnum font-mono text-fg">{(pastDone.ms / 1000).toFixed(1)}</span>
+            {t('초')}
+          </div>
+        )}
         {isPast && !past.loading && past.progress?.truncated && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded border border-warn/50 bg-overlay px-3 py-1 text-body text-warn shadow-lg">
             {t('너무 많아 일부만 표시합니다 — 구간을 좁혀 주세요')}
