@@ -9,7 +9,7 @@
 // 실시간 저장소는 이미 창 밖을 주기적으로 잘라낸다(prune).
 
 import { useEffect, useRef, useState } from 'react';
-import { loadPastXLogs } from '../api/pastXLog';
+import { loadBackfill } from '../api/pastXLog';
 import { XLogDataStore } from '../store/XLogDataStore';
 import { xlogPackToSXLog } from '../types/xlog';
 import { planBackfill, type BackfillCoverage } from '../types/backfill';
@@ -117,7 +117,8 @@ export function useLiveBackfill(
       const run = async () => {
         for (const job of plan.jobs) {
           if (ac.signal.aborted) return;
-          await loadPastXLogs(
+          // 판마다 따로 8조각씩 몰리지 않게 앱 전체 줄에 선다(`loadBackfill`)
+          await loadBackfill(
             {
               objHashes: job.objHashes,
               date: yyyymmdd(job.stime),

@@ -8,7 +8,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadPastXLogs, MAX_PAGES, MIN_SLICE_MS, PAGE_COUNT, PAST_PARALLEL, planSlices } from './pastXLog';
+import { BACKFILL_PARALLEL, loadBackfill, loadPastXLogs, MAX_PAGES, MIN_SLICE_MS, PAGE_COUNT, PAST_PARALLEL, planSlices } from './pastXLog';
 import type { XLogPack } from '../types/xlog';
 
 /** txid 만 다른 최소 XLogPack */
@@ -163,5 +163,40 @@ describe('loadPastXLogs — 조각으로 나눠 동시에', () => {
     await loadPastXLogs({ ...QUERY, stime: 0, etime: 60 * MIN_SLICE_MS }, (_r, p) => { last = p; });
     expect(last.truncated).toBe(true);
     expect(invoke).toHaveBeenCalledTimes(MAX_PAGES);
+  });
+});
+
+describe('loadBackfill — 판 메우기 줄', () => {
+  it('앱 전체에서 한 번에 하나씩, 조각은 BACKFILL_PARALLEL 개', async () => {
+    // 동시에 몇 개가 떠 있나 잰다 — 판 열 개가 한꺼번에 메우기를 시작해도 콜렉터로는 조금씩만 간다
+    let inFlight = 0;
+    let peak = 0;
+    vi.mocked(invoke).mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise(r => setTimeout(r, 5));
+      inFlight -= 1;
+      return page(['x' + Math.random()], false, 1);
+    });
+    const span = { objHashes: [1], date: '20260816', stime: 0, etime: 10 * MIN_SLICE_MS };
+    await Promise.all(Array.from({ length: 5 }, () => loadBackfill(span, () => {})));
+    expect(peak).toBe(BACKFILL_PARALLEL);
+    expect(invoke).toHaveBeenCalledTimes(5 * BACKFILL_PARALLEL);
+  });
+
+  it('차례를 기다리는 동안 중단되면 묻지 않는다', async () => {
+    vi.mocked(invoke).mockResolvedValue(page(['a'], false, 1));
+    const ac = new AbortController();
+    const first = loadBackfill(QUERY, () => {});
+    const second = loadBackfill(QUERY, () => {}, ac.signal);
+    ac.abort();
+    await Promise.all([first, second]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('다 받으면 걸린 시간을 알린다', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(page(['a'], false, 10));
+    const { last } = await run();
+    expect(typeof (last as { elapsedMs?: number }).elapsedMs).toBe('number');
   });
 });

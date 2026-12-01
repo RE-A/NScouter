@@ -14,13 +14,14 @@ import type { XLogPack } from '../types/xlog';
 
 const calls = vi.hoisted(() => ({ list: [] as { stime: number; etime: number; objHashes: number[] }[] }));
 
+// 메우기는 앱 전체 줄(`loadBackfill`)로 묻는다 — 줄 세우기는 pastXLog 쪽 시험이 본다
 vi.mock('../api/pastXLog', () => ({
-  loadPastXLogs: async (
+  loadBackfill: async (
     q: { stime: number; etime: number; objHashes: number[] },
     onProgress: (rows: XLogPack[], p: unknown) => void,
   ) => {
     calls.list.push({ stime: q.stime, etime: q.etime, objHashes: q.objHashes });
-    onProgress([pack(q.stime + 1)], { pages: 1, loaded: 1, done: true, truncated: false });
+    onProgress([pack(q.stime + 1)], { pages: 1, loaded: 1, done: true, truncated: false, elapsedMs: 1 });
   },
 }));
 

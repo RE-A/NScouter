@@ -45,10 +45,19 @@ export function setPastParallel(n: number | undefined): void {
 /** 조각을 이보다 잘게 나누지 않는다 — 짧은 구간은 한 번에 끝난다 */
 export const MIN_SLICE_MS = 60_000;
 
-/** 구간을 고르게 나눈 조각들 — 시간 순, 빈틈·겹침 없이 */
-export function planSlices(stime: number, etime: number): [number, number][] {
+/**
+ * 실시간 판의 지난 구간 메우기(`useLiveBackfill`)가 쓰는 조각 수.
+ *
+ * 메우기는 **판마다** 돈다 — 판이 설 때(앱 시작 · 대시보드 바꾸기 · 각각 열기) 판 수만큼 한꺼번에 나간다.
+ * 판 열 개가 8조각씩이면 요청 수십 개가 콜렉터로 몰려, 정작 사용자가 누른 과거 조회가 그 뒤에 줄을 섰다.
+ * 메우기는 뒤에서 천천히 차오르면 되는 일이라 둘로 묻고, 앱 전체에서 한 번에 하나씩 돈다(`loadBackfill`).
+ */
+export const BACKFILL_PARALLEL = 2;
+
+/** 구간을 고르게 나눈 조각들 — 시간 순, 빈틈·겹침 없이. `parallel` 이 없으면 설정값 */
+export function planSlices(stime: number, etime: number, parallel = pastParallel): [number, number][] {
   const span = Math.max(0, etime - stime);
-  const n = Math.max(1, Math.min(pastParallel, Math.ceil(span / MIN_SLICE_MS)));
+  const n = Math.max(1, Math.min(parallel, Math.ceil(span / MIN_SLICE_MS)));
   return Array.from({ length: n }, (_, i): [number, number] => [
     stime + Math.floor((span * i) / n),
     i === n - 1 ? etime : stime + Math.floor((span * (i + 1)) / n),
@@ -77,6 +86,8 @@ export interface PastProgress {
   done: boolean;
   /** 상한에 걸려 멈췄는가 — 조용히 잘린 것처럼 보이면 안 된다 */
   truncated: boolean;
+  /** 시작부터 지금까지 걸린 시간(ms). 다 받으면 «몇 건을 몇 초에» 를 적는다 — 동시 조각 설정을 견주는 근거다 */
+  elapsedMs: number;
 }
 
 /**
@@ -89,7 +100,11 @@ export async function loadPastXLogs(
   query: PastQuery,
   onProgress: (rows: XLogPack[], progress: PastProgress) => void,
   signal?: AbortSignal,
+  /** 동시 조각 수. 없으면 설정값(`setPastParallel`) */
+  parallel?: number,
 ): Promise<void> {
+  const started = performance.now();
+  const took = () => Math.round(performance.now() - started);
   const seen = new Set<string>();
   let pages = 0;
   let loaded = 0;
@@ -127,7 +142,7 @@ export async function loadPastXLogs(
         fresh.push(x);
       }
       loaded += fresh.length;
-      onProgress(fresh, { pages, loaded, done: false, truncated: false });
+      onProgress(fresh, { pages, loaded, done: false, truncated: false, elapsedMs: took() });
 
       const done = !page.cursor.has_more;
       // 커서가 전진하지 않으면 다음 페이지도 같은 내용이다. 도는 것보다 멈춘다.
@@ -137,7 +152,28 @@ export async function loadPastXLogs(
     }
   };
 
-  await Promise.all(planSlices(query.stime, query.etime).map(runSlice));
+  await Promise.all(planSlices(query.stime, query.etime, parallel).map(runSlice));
   if (signal?.aborted) return;
-  onProgress([], { pages, loaded, done: true, truncated: capped });
+  onProgress([], { pages, loaded, done: true, truncated: capped, elapsedMs: took() });
+}
+
+/** 메우기 줄 — 앞의 메우기가 끝나야 다음이 돈다 */
+let backfillTail: Promise<void> = Promise.resolve();
+
+/**
+ * 실시간 판의 지난 구간 메우기 — **앱 전체에서 한 번에 하나씩**, 조각 `BACKFILL_PARALLEL` 개로.
+ * 기다리는 동안 판이 내려가면(중단 신호) 차례가 와도 묻지 않는다. 사용자가 누른 과거 조회(`loadPastXLogs`)는
+ * 이 줄을 기다리지 않는다.
+ */
+export function loadBackfill(
+  query: PastQuery,
+  onProgress: (rows: XLogPack[], progress: PastProgress) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const run = backfillTail.then(() =>
+    signal?.aborted ? undefined : loadPastXLogs(query, onProgress, signal, BACKFILL_PARALLEL),
+  );
+  // 앞의 것이 실패해도 줄은 이어진다
+  backfillTail = run.catch(() => undefined);
+  return run;
 }
