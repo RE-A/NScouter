@@ -250,8 +250,10 @@ export function addTab(s: XLogTabsState): XLogTabsState {
     filter: { ...src.filter, objHashSet: new Set(src.filter.objHashSet) },
     // 고른 서버도 복제한다 — 비교하려고 여는 것이니 서버를 처음부터 다시 고르게 하지 않는다
     selection: src.selection,
-    // 따라감을 복제하면 따라감, 고정을 복제하면 같은 대상으로 고정 — 비교하려고 여는 것이다
-    ...(src.pinned ? { pinned: true } : {}),
+    // **복제한 판은 늘 고정(📌)으로 연다** — 지금 고른 서버 그대로. XLog 판을 여럿 띄우는 것은 서로 다른 서버를
+    // 보려는 것이다. 따라감으로 열면 트리 고르기를 다 같이 써서, 판을 몇 개 띄워도 모두 같은 서버만 보였다.
+    // 이 판을 누르고 트리에서 고르면 이 판만 바뀐다. 원래 판(따라감)은 그대로 트리를 따라간다
+    pinned: true,
   };
   const at = s.tabs.findIndex(t => t.key === s.activeKey);
   const tabs = [...s.tabs];

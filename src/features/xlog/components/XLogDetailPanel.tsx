@@ -393,7 +393,7 @@ export const XLogDetailPanel = memo(function XLogDetailPanel({
                       key={m}
                       onClick={() => setProfileMode(m)}
                       aria-pressed={profileMode === m}
-                      className={`px-1.5 py-0.5 text-micro transition-colors ${
+                      className={`px-1.5 py-0.5 text-micro whitespace-nowrap transition-colors ${
                         profileMode === m
                           ? 'bg-accent text-white'
                           : 'text-fg-dim hover:bg-hover hover:text-fg-muted'
@@ -409,7 +409,7 @@ export const XLogDetailPanel = memo(function XLogDetailPanel({
                     type="button"
                     onClick={() => setShowText(true)}
                     title={t('보고서에 붙일 수 있게 전문을 글자로 엽니다')}
-                    className="btn px-1.5 py-0.5 text-micro"
+                    className="btn px-1.5 py-0.5 text-micro whitespace-nowrap"
                   >
                     {t('전체 보기')}
                   </button>
@@ -537,8 +537,9 @@ function Section({
 }) {
   return (
     <section className="border-b border-line">
-      <div className="flex items-center justify-between px-3 pt-2.5 pb-1">
-        <h3 className="text-micro tracking-wider text-fg-dim uppercase">{title}</h3>
+      {/* 좁으면 오른쪽 조작이 다음 줄로 내려간다 — 제목·단추 글자가 한 글자씩 세로로 쪼개지던 것 */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pt-2.5 pb-1">
+        <h3 className="shrink-0 text-micro tracking-wider whitespace-nowrap text-fg-dim uppercase">{title}</h3>
         {aside}
       </div>
       {children}

@@ -1347,4 +1347,5 @@ export const EN: Record<string, string> = {
   '고른 것만': 'Picked only',
   '목록에 고른 서버만 남깁니다 — 서버가 많을 때 무엇을 골랐는지 봅니다': 'Show only picked servers in the list',
   '대 선택': ' picked',
+  '프로파일 검색(Ctrl+F)은 고른 트랜잭션 안에서 찾습니다 — 먼저 차트에서 구간을 드래그하세요': 'Profile search (Ctrl+F) looks inside picked transactions — drag a range on the chart first',
 };

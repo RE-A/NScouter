@@ -72,8 +72,15 @@ export function XLogToolbar({
   // **과거로 넘어가는 그때의** 최근 10분으로 채운다. 칸의 기본값은 툴바가 처음 그려진 때(앱을 켠 때·탭을
   // 옮긴 때)라, 몇 시간 켜 두고 과거로 가면 아침의 10분이 떠 있고 `조회` 가 그것을 받았다.
   // 버튼이 아니라 모드를 본다 — 단축키(Ctrl+R)로 넘어가도 같아야 한다.
+  //
+  // **넘어가는 순간 그 10분을 바로 조회한다.** `조회` 를 누르기 전까지는 판 머리가 «● 실시간» 그대로이고 실시간 점이
+  // 계속 그려져, 과거를 보는 중인지 알 수 없었다. 다른 구간은 칸을 고쳐 `조회` 로 다시 받는다
   useEffect(() => {
-    if (mode === 'past' && pastRange === null) setDraft(defaultPastRange(serverNow()));
+    if (mode === 'past' && pastRange === null) {
+      const r = defaultPastRange(serverNow());
+      setDraft(r);
+      onPastRangeChange(r);
+    }
     // 모드가 바뀔 때만. pastRange 가 null 로 돌아가는 것(실시간으로 갈 때)에 다시 돌 이유가 없다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);

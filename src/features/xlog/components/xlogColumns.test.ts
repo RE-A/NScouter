@@ -22,9 +22,9 @@ const colsY = visibleCols(true);
 const measured = { time: 90, server: 104, url: 400, ip: 96, elapsed: 74, y: 74 };
 
 describe('gridTemplate', () => {
-  it('안 정한 열은 예전 배치에 칸 여백을 더한 것이다', () => {
+  it('안 정한 열은 기본 폭에 칸 여백을 더한 것이다 — 서버 칸은 ECS 이름이 들어가게 168', () => {
     expect(gridTemplate({}, false)).toBe(
-      `calc(var(--fs-micro)*8 + 16px) minmax(0,120px) minmax(${MIN_URL_W}px,1fr) minmax(0,112px) 90px`,
+      `calc(var(--fs-micro)*8 + 16px) minmax(0,184px) minmax(${MIN_URL_W}px,1fr) minmax(0,112px) 90px`,
     );
   });
 

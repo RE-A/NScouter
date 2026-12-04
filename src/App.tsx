@@ -2483,6 +2483,12 @@ export default function App({ windowLabel }: {
     'focus-search': () => {
       // 검색은 XLog 탭에만 있다. 다른 탭에서 눌렀으면 데려온다.
       setActiveTab('xlog');
+      // **고른 트랜잭션이 없으면 찾을 데가 없다**(검색칸이 꺼져 있다) — 조용히 두면 단축키가 고장 난 줄 안다.
+      // 목록 머리에 «먼저 구간을 드래그하라» 를 잠깐 눈에 띄게 띄운다
+      if (selectedXLogs.length === 0) {
+        setSearchNudge(n => n + 1);
+        return;
+      }
       // 탭이 바뀐 뒤에 그려지므로 한 틱 넘긴다.
       requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -2511,6 +2517,15 @@ export default function App({ windowLabel }: {
   const isStreaming = isConnected;
   const hasDetail = detail.tabs.length > 0;
   const hasSelected = selectedXLogs.length > 0;
+  /** `Ctrl+F` 를 눌렀는데 고른 트랜잭션이 없다 — 목록 머리에 안내를 몇 초 띄운다(`focus-search`) */
+  const [searchNudge, setSearchNudge] = useState(0);
+  const [nudging, setNudging] = useState(false);
+  useEffect(() => {
+    if (searchNudge === 0) return;
+    setNudging(true);
+    const id = setTimeout(() => setNudging(false), 4_000);
+    return () => clearTimeout(id);
+  }, [searchNudge]);
   /** 지금 대시보드에 XLog 판이 있나 — 없으면 아래 트랜잭션 목록을 접는다 */
   const dashboardHasXLog = xlogTabs.tabs.some(tb => kindOf(tb) === 'xlog');
   /**
@@ -2886,8 +2901,12 @@ export default function App({ windowLabel }: {
                 aside={
                   <span className="flex min-w-0 items-center gap-2">
                   {!hasSelected && (
-                    <span className="truncate text-micro normal-case text-fg-faint">
-                      {t('차트에서 구간을 드래그하면 여기 펼쳐집니다')}
+                    <span
+                      className={`truncate text-micro normal-case ${nudging ? 'rounded bg-warn/15 px-1.5 text-warn' : 'text-fg-faint'}`}
+                    >
+                      {nudging
+                        ? t('프로파일 검색(Ctrl+F)은 고른 트랜잭션 안에서 찾습니다 — 먼저 차트에서 구간을 드래그하세요')
+                        : t('차트에서 구간을 드래그하면 여기 펼쳐집니다')}
                     </span>
                   )}
                   {hasSelected && (
@@ -3458,6 +3477,23 @@ function XLogTable({
   // 서버 열에 적을 이름을 정하는 데 쓴다. 프롭으로 내리지 않는 이유는
   // 설정이 모듈 저장소에 한 벌만 있고, 거쳐 가는 곧마다 빠뜨릴 자리가 생기기 때문이다.
   const { groupRule } = useViewOptions();
+  const serviceOfName = useCallback(
+    (objName: string) => serviceNameOf({ obj_name: objName, tags: [] } as unknown as AgentObject, groupRule),
+    [groupRule],
+  );
+  /**
+   * 목록에 서비스가 둘 이상 섞였나 — 그때만 서버 칸에 서비스를 붙인다. 하나면 왼쪽에서 고른 그 서비스라 줄마다
+   * 적으면 반복일 뿐이다(`instanceLabel`). 서비스로 안 풀리는 서버는 세지 않는다
+   */
+  const mixedServices = useMemo(() => {
+    const seen = new Set<string>();
+    for (const x of xlogs) {
+      const svc = serviceOfName(agentMap.get(x.objHash) ?? '');
+      if (svc !== null) seen.add(svc);
+      if (seen.size > 1) return true;
+    }
+    return false;
+  }, [xlogs, agentMap, serviceOfName]);
   // Elapsed 축이면 목록의 Elapsed 가 곧 점 높이라 더 보여줄 것이 없다.
   const showY = yAxisMode !== 'elapsed';
   const colKeys = useMemo(() => visibleCols(showY), [showY]);
@@ -3638,6 +3674,8 @@ function XLogTable({
           // 전체 이름은 title 에 남겨 둔다.
           const fullName = agentMap.get(x.objHash) ?? `[0x${x.objHash.toString(16)}]`;
           const agentName = instanceLabel(fullName, groupRule);
+          // 목록에 서비스가 섞여 있으면 어느 서비스인지 앞에 붙인다 — `ip-10-75-12-103` 만으로는 몰랐다
+          const appSvc = mixedServices ? serviceOfName(fullName) : null;
           const isActive = activeXlog?.txid === x.txid;
           const hasErr = x.error !== 0;
           const hit = searchHits?.get(x.txid);
@@ -3658,9 +3696,21 @@ function XLogTable({
                 <span className="tnum truncate font-mono text-micro text-fg-dim">
                   {formatTimeMs(x.endTime)}
                 </span>
-                <span className="truncate text-fg-muted" title={fullName}>
-                  {agentName}
-                </span>
+                {appSvc && appSvc !== agentName ? (
+                  // 서비스는 줄어도 되고 서버(끝)는 남긴다 — 칸이 좁으면 서비스 쪽이 «paym…» 로 준다
+                  // 칸이 좁아 둘 다 다 적으면 옆 칸을 덮었다 — 서버는 서버를 가르는 끝 9자만(왼쪽 목록과 같은 방식)
+                  <span className="flex min-w-0 overflow-hidden text-fg-muted" title={fullName}>
+                    <span className="min-w-[2.5em] truncate text-fg-dim">{appSvc}</span>
+                    <span className="shrink-0 whitespace-pre">
+                      {' · '}
+                      {agentName.length > 10 ? `…${agentName.slice(-9)}` : agentName}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="truncate text-fg-muted" title={fullName}>
+                    {agentName}
+                  </span>
+                )}
                 <span className="flex items-center gap-1.5">
                   {hasErr && (
                     <span className="shrink-0 rounded-sm bg-danger/20 px-1 text-micro font-bold text-danger">

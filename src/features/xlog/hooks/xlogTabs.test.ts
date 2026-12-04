@@ -357,8 +357,12 @@ describe('다른 창의 탭 들이기', () => {
 
 describe('트리 따라감 / 고정', () => {
   const sel = (...names: string[]) => ({ services: new Set(names), hashes: new Set<number>() });
-  /** 탭 셋 — 모두 따라감 */
-  const three = () => addTab(addTab(initialTabs()));
+  /** 탭 셋 — 모두 따라감. 복제는 고정으로 열리므로 풀어서 만든다 */
+  const three = () => {
+    let s = addTab(addTab(initialTabs()));
+    for (const t of s.tabs) s = setPinned(s, t.key, false);
+    return s;
+  };
 
   it('따라감 판에서 고르면 따라감 판 전부가 바뀐다', () => {
     const s = setSelection(three(), sel('pay'));
@@ -397,10 +401,24 @@ describe('트리 따라감 / 고정', () => {
     expect([...s.tabs[2].selection.services]).toEqual(['order']);
   });
 
-  it('복제는 고정 여부를 물려받는다', () => {
+  it('복제한 XLog 판은 늘 고정으로, 지금 고른 서버 그대로 열린다', () => {
     const base = initialTabs();
     expect(addTab(setPinned(base, base.activeKey, true)).tabs.map(t => !!t.pinned)).toEqual([true, true]);
-    expect(addTab(initialTabs()).tabs.map(t => !!t.pinned)).toEqual([false, false]);
+    expect(addTab(initialTabs()).tabs.map(t => !!t.pinned)).toEqual([false, true]);
+  });
+
+  it('XLog 판을 여럿 띄우면 서로 다른 서버를 본다 — 복제한 판에서 고르면 그 판만, 원래 판에서 고르면 원래 판만', () => {
+    let s = setSelection(initialTabs(), sel('pay'));
+    const first = s.activeKey;
+    s = addTab(s);
+    const copy = s.activeKey;
+    expect([...s.tabs[1].selection.services]).toEqual(['pay']);
+    s = setSelection(s, sel('order'));
+    s = activate(s, first);
+    s = setSelection(s, sel('member'));
+    const by = (k: string) => [...(s.tabs.find(t => t.key === k)?.selection.services ?? [])];
+    expect(by(first)).toEqual(['member']);
+    expect(by(copy)).toEqual(['order']);
   });
 });
 

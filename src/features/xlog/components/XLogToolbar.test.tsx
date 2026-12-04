@@ -6,6 +6,7 @@
 //   · 글자를 지워 줄이 사라져도 방향 표시는 남는다
 //   · 조건은 한 줄이다 — 그리는 모양(Y축·범위)과 저장본은 여기 없다
 //   · 과거로 넘어가면 구간 칸은 **그때의** 최근 10분이다 — 툴바가 처음 그려진 때가 아니다
+//   · 과거로 넘어가는 순간 그 10분을 바로 조회한다 — `조회` 전까지 판이 «실시간» 그대로라 헷갈렸다
 
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -154,5 +155,30 @@ describe('과거 구간 칸', () => {
     expect(from.value).not.toMatch(/^1970/);
     fireEvent.change(from, { target: { value: '2025-11-13T10:20' } });
     expect(from.value).toBe('2025-11-13T10:20');
+  });
+
+  it('과거로 넘어가는 순간 그 10분을 바로 조회한다', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date(2026, 10, 30, 14, 0).getTime();
+    vi.setSystemTime(now);
+    const onPastRangeChange = vi.fn();
+    const bar = (mode: XLogMode) => (
+      <XLogToolbar
+        filter={DEFAULT_FILTER}
+        onFilterChange={vi.fn()}
+        mode={mode}
+        onModeChange={vi.fn()}
+        pastRange={null}
+        onPastRangeChange={onPastRangeChange}
+        onWideSearch={vi.fn()}
+        onOpenFilters={vi.fn()}
+      />
+    );
+    const view = render(bar('live'));
+    expect(onPastRangeChange).not.toHaveBeenCalled();
+    view.rerender(bar('past'));
+    expect(onPastRangeChange).toHaveBeenCalledTimes(1);
+    const r = onPastRangeChange.mock.calls[0][0] as { stime: number; etime: number };
+    expect(r.etime - r.stime).toBe(10 * 60_000);
   });
 });

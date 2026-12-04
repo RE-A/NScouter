@@ -38,7 +38,9 @@ const DEFAULT_TRACK: Record<FixedColKey, string> = {
   // 7.6em 이던 것은 고정폭 글꼴에 따라 한 글자가 모자랐다(≈0.64em/자) — 예전에는 열 사이 간격으로
   // 넘쳐 보여서 몰랐고, 칸이 글자를 자르게 되자 끝자리가 «…» 가 됐다
   time: `calc(var(--fs-micro)*8 + ${CELL_PAD_X}px)`,
-  server: `minmax(0,${104 + CELL_PAD_X}px)`,
+  // ECS 서버 이름(`ip-10-75-12-103`)이 다 들어가고, 서비스가 섞인 목록에서는 `payment-api · …75-12-103` 까지 들어가는 폭.
+  // 104 로는 서버 이름만으로도 겨우였다
+  server: `minmax(0,${168 + CELL_PAD_X}px)`,
   ip: `minmax(0,${96 + CELL_PAD_X}px)`,
   elapsed: `${74 + CELL_PAD_X}px`,
   y: `${74 + CELL_PAD_X}px`,
