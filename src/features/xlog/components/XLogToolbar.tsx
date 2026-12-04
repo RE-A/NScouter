@@ -1,6 +1,6 @@
 // src/features/xlog/components/XLogToolbar.tsx
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TextFilter, XLogFilterState } from '../types/xlog';
 import { firstRule, setFirstRule } from '../types/xlog';
 import type { PastRange, XLogMode } from '../types/timeRange';
@@ -47,6 +47,61 @@ interface XLogToolbarProps {
 const CONTROL =
   'rounded border border-line-control bg-input px-1.5 py-0.5 text-body text-fg';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 툴바가 **한 줄에 안 들어갈 때 접는 단계.** 두 줄로 넘기면 과거로 갈 때(구간 칸이 붙을 때)·판을 오갈 때 툴바 높이가
+ * 바뀌어 아래 판들이 통째로 튀었다. 그래서 줄은 늘 하나이고, 모자라면 덜 쓰는 것부터 접는다.
+ *
+ * 1. `트랜잭션 찾기` 를 돋보기만 — 글자는 툴팁에 남는다
+ * 2. 서비스·IP 칸을 좁게
+ * 3. 서비스·IP·응답 인라인 칸을 내린다 — 같은 조건이 `필터` 창에 있고, 걸린 개수는 `필터 +N` 으로 보인다
+ * 4. 그래도 넘치면(아주 좁은 뗀 창) 그때만 두 줄
+ */
+const MAX_FOLD = 4;
+
+/**
+ * 넘치면 한 단계 더 접고, 넓어지면 한 단계 편다.
+ *
+ * 펴도 되는지는 «그 단계에서 넘쳤을 때 필요했던 폭» 을 적어 두고 견준다 — 펴 보고 넘치면 다시 접는 식이면
+ * 넓이가 경계에 걸릴 때 깜빡인다. 모드가 바뀌면(구간 칸이 붙거나 빠지면) 적어 둔 폭이 맞지 않아 처음부터 잰다.
+ * 재는 것은 그리기 전(`useLayoutEffect`)이라 접히는 과정이 화면에 보이지 않는다.
+ */
+function useFold(resetKey: unknown) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [fold, setFold] = useState(0);
+  const need = useRef<number[]>([]);
+  const [seenKey, setSeenKey] = useState(resetKey);
+  if (seenKey !== resetKey) {
+    setSeenKey(resetKey);
+    setFold(0);
+    need.current = [];
+  }
+  const check = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setFold(f => {
+      if (f < MAX_FOLD && el.scrollWidth > el.clientWidth) {
+        need.current[f] = el.scrollWidth;
+        return f + 1;
+      }
+      const prev = need.current[f - 1];
+      if (f > 0 && prev !== undefined && el.clientWidth >= prev) return f - 1;
+      return f;
+    });
+  }, []);
+  // 접거나 편 뒤에도 다시 잰다 — 한 단계로 모자라면 그리기 전에 이어서 접힌다
+  useLayoutEffect(check);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [check]);
+  return { ref, fold };
+}
+
 export function XLogToolbar({
   filter,
   onFilterChange,
@@ -57,8 +112,12 @@ export function XLogToolbar({
   onWideSearch,
   onOpenFilters,
 }: XLogToolbarProps) {
+  const { ref: rowRef, fold } = useFold(mode);
+  /** 인라인 칸이 내려가 있나 — 그러면 서비스·IP·응답 조건도 `필터` 쪽 개수에 센다 */
+  const inlineHidden = fold >= 3;
+  const liveRules = filter.patterns.filter(r => r.text.trim() !== '').length;
   /** 인라인 칸에 안 보이는 조건 수. 창을 열지 않고도 «더 걸려 있다» 를 안다 */
-  const extraRules = Math.max(0, filter.patterns.filter(r => r.text.trim() !== '').length - 2);
+  const extraRules = inlineHidden ? liveRules + (filter.elapsedMs > 0 ? 1 : 0) : Math.max(0, liveRules - 2);
   // 입력 중인 값. **조회를 눌러야** 실제 구간이 된다 —
   // 타이핑할 때마다 수만 건을 다시 받으면 안 된다.
   const [draft, setDraft] = useState<PastRange>(() => defaultPastRange(serverNow()));
@@ -88,11 +147,25 @@ export function XLogToolbar({
   // «최근 10분» · «미래» 는 콜렉터 시계로 — PC 시계가 틀리면 조회 구간이 그만큼 밀린다
   const check = checkRange(draft, serverNow());
 
+  /**
+   * 칸의 구간을 같은 시각대 그대로 며칠 앞으로 옮겨 **바로 조회한다** — «어제 이맘때도 이랬나» 를 보는 단추.
+   * 날짜 칸을 두 번 고치고 `조회` 를 누르던 일이다. 판마다 따로라, 판을 복제해 한쪽만 옮기면 나란히 견준다
+   */
+  const shiftDays = (days: number) => {
+    const r = { stime: draft.stime - days * DAY_MS, etime: draft.etime - days * DAY_MS };
+    setDraft(r);
+    if (checkRange(r, serverNow()).ok) onPastRangeChange(r);
+  };
+
   return (
     <div className="shrink-0 border-b border-line bg-raised px-3 py-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div
+        ref={rowRef}
+        data-fold={fold}
+        className={`flex items-center gap-x-3 gap-y-1 ${fold >= MAX_FOLD ? 'flex-wrap' : 'flex-nowrap'}`}
+      >
       {/* 모드가 나머지 전부의 의미를 바꾸므로 맨 앞이다 */}
-      <div className="flex overflow-hidden rounded border border-line-control">
+      <div className="flex shrink-0 overflow-hidden rounded border border-line-control">
         {(['live', 'past'] as XLogMode[]).map(m => (
           <button
             key={m}
@@ -116,27 +189,39 @@ export function XLogToolbar({
 
       {mode === 'past' && (
         <>
-          <TimeInput ms={draft.stime} onChange={v => setDraft(d => ({ ...d, stime: v }))} className={CONTROL} />
+          <TimeInput ms={draft.stime} onChange={v => setDraft(d => ({ ...d, stime: v }))} className={`${CONTROL} shrink-0`} />
           <span className="text-micro text-fg-faint">→</span>
-          <TimeInput ms={draft.etime} onChange={v => setDraft(d => ({ ...d, etime: v }))} className={CONTROL} />
+          <TimeInput ms={draft.etime} onChange={v => setDraft(d => ({ ...d, etime: v }))} className={`${CONTROL} shrink-0`} />
           <button
             onClick={() => onPastRangeChange({ ...draft })}
             disabled={!check.ok}
             title={check.reason ?? t('이 구간을 조회합니다')}
-            className={`btn px-2 py-0.5 text-micro ${
+            className={`btn shrink-0 px-2 py-0.5 text-micro ${
               check.ok ? 'border-accent text-accent-bright' : ''
             }`}
           >
             {t('조회')}
           </button>
+          <div className="flex shrink-0 gap-1">
+            {[1, 7].map(d => (
+              <button
+                key={d}
+                onClick={() => shiftDays(d)}
+                title={t('같은 시각대를 {n}일 앞으로 옮겨 조회합니다').replace('{n}', String(d))}
+                className="btn px-1.5 py-0.5 text-micro"
+              >
+                −{t('{n}일').replace('{n}', String(d))}
+              </button>
+            ))}
+          </div>
           {/* 막힌 이유를 말해 주지 않으면 버튼이 왜 안 눌리는지 알 수 없다 */}
-          {!check.ok && <span className="text-micro text-warn">{check.reason}</span>}
+          {!check.ok && <span className="shrink-0 whitespace-nowrap text-micro text-warn">{check.reason}</span>}
           {/* 조회한 구간과 휠 단축키는 판 머리의 «과거 …» 에 적힌다 — 여기 또 적으면 한 줄에 안 들어간다 */}
           <span className="h-4 w-px bg-line" aria-hidden />
         </>
       )}
       <label
-        className="flex cursor-pointer items-center gap-1.5 text-body text-fg-muted hover:text-fg"
+        className="flex shrink-0 cursor-pointer items-center gap-1.5 text-body text-fg-muted hover:text-fg"
         title={t('실패한 트랜잭션만 남긴다')}
       >
         <input
@@ -149,23 +234,25 @@ export function XLogToolbar({
       {/* 서비스·IP 는 **가장 자주 거는 조건**이라 첫 줄에 둔다 — Y축·범위는 한 번 정하면 잘 안 바꾼다.
           인라인 칸은 첫 줄짜리 뷰다. 팝업에서 여러 줄을 걸어 둔 사람이 여기서
           글자를 고쳤다고 나머지 줄이 사라지면 안 된다(setFirstRule). */}
-      <TextCond
+      {!inlineHidden && <TextCond
+        narrow={fold >= 2}
         label={t('서비스')}
         value={firstRule(filter, 'service')}
         placeholder={t('URL 일부')}
         onChange={v => onFilterChange({ patterns: setFirstRule(filter, 'service', v) })}
-      />
-      <TextCond
+      />}
+      {!inlineHidden && <TextCond
+        narrow={fold >= 2}
         label="IP"
         value={firstRule(filter, 'ip')}
         // 예시 IP 를 깔아 두면 이미 들어 있는 값으로 읽힌다 — 무엇을 넣는 칸인지만 적는다
         placeholder={t('IP 일부')}
         onChange={v => onFilterChange({ patterns: setFirstRule(filter, 'ip', v) })}
-      />
+      />}
 
       {/* 응답시간은 초로 받는다 — Y축이 Elapsed(sec) 라 눈으로 본 값을 그대로 옮기게 된다.
           내부는 ms 다. 0.2 같은 소수도 받으므로 예전 ms 입력이 하던 일을 잃지 않는다. */}
-      <Field label={t('응답')}>
+      {!inlineHidden && <Field label={t('응답')}>
         <Direction
           exclude={filter.elapsedExclude}
           onChange={v => onFilterChange({ elapsedExclude: v })}
@@ -187,13 +274,13 @@ export function XLogToolbar({
           }}
         />
         <span className="text-micro text-fg-faint">{t('초')}</span>
-      </Field>
+      </Field>}
 
       {/* 조건이 두 줄을 넘어가면 인라인으로는 못 다룬다 — 거기서부터는 창이 맡는다 */}
       {onOpenFilters && <button
         onClick={onOpenFilters}
-        title={t('포함·제외를 여러 줄로 겁니다')}
-        className="btn px-2 py-0.5 text-micro"
+        title={inlineHidden ? t('서비스·IP·응답 조건은 창이 좁아 여기로 들어왔습니다') : t('포함·제외를 여러 줄로 겁니다')}
+        className={`btn shrink-0 px-2 py-0.5 text-micro ${inlineHidden && extraRules > 0 ? 'border-accent text-accent-bright' : ''}`}
       >
         {t('필터')}
         {extraRules > 0 ? ` +${extraRules}` : ''}
@@ -207,13 +294,14 @@ export function XLogToolbar({
       {onWideSearch && <button
         onClick={onWideSearch}
         title={t('구간과 조건(서비스·IP·로그인 등)을 정해 서버에서 찾습니다. 드래그 없이 넓은 구간도 됩니다')}
-        className="ml-auto flex items-center gap-1.5 rounded border border-accent bg-accent px-2.5 py-0.5 text-small font-medium text-white hover:brightness-110"
+        aria-label={t('트랜잭션 찾기')}
+        className="ml-auto flex shrink-0 items-center gap-1.5 rounded border border-accent bg-accent px-2.5 py-0.5 text-small font-medium text-white hover:brightness-110"
       >
         <svg aria-hidden width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="7" cy="7" r="5" />
           <path d="M11 11l4 4" strokeLinecap="round" />
         </svg>
-        {t('트랜잭션 찾기')}
+        {fold < 1 && t('트랜잭션 찾기')}
       </button>}
       </div>
 
@@ -272,7 +360,10 @@ function TextCond({
   value,
   placeholder,
   onChange,
+  narrow = false,
 }: {
+  /** 툴바 폭이 모자랄 때 칸을 좁힌다(`useFold`) */
+  narrow?: boolean;
   label: string;
   value: TextFilter;
   placeholder: string;
@@ -310,7 +401,7 @@ function TextCond({
         value={value.text}
         placeholder={placeholder}
         spellCheck={false}
-        className={`${CONTROL} w-28`}
+        className={`${CONTROL} ${narrow ? 'w-16' : 'w-28'}`}
         onChange={e => onChange({ text: e.target.value, exclude })}
       />
       {value.text !== '' && (
@@ -338,7 +429,7 @@ function TextCond({
  */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex shrink-0 items-center gap-1.5">
       <span className="text-micro text-fg-dim">{label}</span>
       {children}
     </div>

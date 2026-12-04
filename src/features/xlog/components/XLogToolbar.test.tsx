@@ -7,6 +7,8 @@
 //   · 조건은 한 줄이다 — 그리는 모양(Y축·범위)과 저장본은 여기 없다
 //   · 과거로 넘어가면 구간 칸은 **그때의** 최근 10분이다 — 툴바가 처음 그려진 때가 아니다
 //   · 과거로 넘어가는 순간 그 10분을 바로 조회한다 — `조회` 전까지 판이 «실시간» 그대로라 헷갈렸다
+//   · `−1일`·`−7일` 은 같은 시각대를 그만큼 앞으로 옮겨 바로 조회한다
+//   · 폭이 모자라면 두 줄로 넘기지 않고 접는다 — 인라인 칸이 내려가면 그 조건도 `필터 +N` 에 센다
 
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -180,5 +182,52 @@ describe('과거 구간 칸', () => {
     expect(onPastRangeChange).toHaveBeenCalledTimes(1);
     const r = onPastRangeChange.mock.calls[0][0] as { stime: number; etime: number };
     expect(r.etime - r.stime).toBe(10 * 60_000);
+  });
+});
+
+describe('지난 날 견주기', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('−1일 · −7일 — 같은 시각대를 그만큼 앞으로 옮겨 바로 조회한다', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date(2026, 10, 30, 14, 0).getTime();
+    vi.setSystemTime(now);
+    const onPastRangeChange = vi.fn();
+    render(
+      <XLogToolbar
+        filter={DEFAULT_FILTER}
+        onFilterChange={vi.fn()}
+        mode="past"
+        onModeChange={vi.fn()}
+        pastRange={null}
+        onPastRangeChange={onPastRangeChange}
+      />,
+    );
+    const day = 24 * 60 * 60_000;
+    fireEvent.click(screen.getByRole('button', { name: '−1일' }));
+    expect(onPastRangeChange).toHaveBeenLastCalledWith({ stime: now - 10 * 60_000 - day, etime: now - day });
+    fireEvent.click(screen.getByRole('button', { name: '−7일' }));
+    expect(onPastRangeChange).toHaveBeenLastCalledWith({ stime: now - 10 * 60_000 - 8 * day, etime: now - 8 * day });
+  });
+
+  it('실시간에는 없다', () => {
+    open();
+    expect(screen.queryByRole('button', { name: '−1일' })).toBeNull();
+  });
+});
+
+describe('좁은 폭', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('한 줄에 안 들어가면 접는다 — 인라인 칸이 내려가면 그 조건도 `필터 +N` 에 센다', () => {
+    // jsdom 은 넓이를 재지 않는다 — 늘 넘치는 것으로 둔다
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500);
+    open({ patterns: [{ field: 'service', text: '/shop', exclude: false }], elapsedMs: 3000 });
+    expect(screen.queryByPlaceholderText('URL 일부')).toBeNull();
+    expect(screen.queryByLabelText('응답시간 (초)')).toBeNull();
+    expect(screen.getByRole('button', { name: /필터/ }).textContent).toBe('필터 +2');
+    // 찾기는 돋보기만 남아도 이름으로 찾힌다
+    expect(screen.getByRole('button', { name: '트랜잭션 찾기' }).textContent).toBe('');
   });
 });
