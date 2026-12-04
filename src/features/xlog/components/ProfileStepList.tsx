@@ -272,7 +272,7 @@ function StepRow({
           ) : (
             <code
               title={detail}
-              className="mt-0.5 block break-all whitespace-pre-wrap font-mono text-micro text-fg-muted"
+              className="mt-0.5 block break-words whitespace-pre-wrap font-mono text-micro text-fg-muted"
             >
               {detail}
             </code>
@@ -481,7 +481,7 @@ function SqlBody({
           고를 수도 복사할 수도 없다 — 전문은 «전체 보기» 창에서 본다. */}
       <code
         ref={codeRef}
-        className={`break-all whitespace-pre-wrap font-mono text-micro text-fg-muted ${
+        className={`break-words whitespace-pre-wrap font-mono text-micro text-fg-muted ${
           expanded ? 'block' : 'line-clamp-3'
         }`}
       >
@@ -515,7 +515,7 @@ function SqlBody({
           방법이 없다 — 온 값 그대로가 유일한 근거다.
           줄로 다 보여주므로 title 을 또 달지 않는다 — 값이 수백 자면 툴팁이 화면을 덮는다. */}
       {params !== '' && (!inline || mismatched) && (
-        <code className="mt-0.5 block break-all font-mono text-micro text-fg-dim">
+        <code className="mt-0.5 block break-words font-mono text-micro text-fg-dim">
           <span className="text-fg-faint">{t('바인딩')}</span> {params}
         </code>
       )}

@@ -68,7 +68,9 @@ export const StepBody = memo(function StepBody({
       <span
         ref={ref}
         className={`text-small ${tone} ${
-          expanded ? 'block break-all whitespace-pre-wrap' : 'line-clamp-2 break-all'
+          // 단어 단위로 줄을 바꾼다(`break-words`) — `break-all` 은 «PAYMENT» 를 «PA / YMENT» 로 끊어 SQL 이 안 읽혔다.
+          // 띄어쓰기 없이 긴 토큰(URL 등)만 칸 끝에서 끊긴다
+          expanded ? 'block break-words whitespace-pre-wrap' : 'line-clamp-2 break-words'
         }`}
       >
         {body}
