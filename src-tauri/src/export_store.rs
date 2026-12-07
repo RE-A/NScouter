@@ -29,11 +29,16 @@ pub struct SaveCsvInput {
     pub stamp: String,
     /// 첫 줄이 머리글인 CSV 본문. **BOM 은 여기서 붙인다**
     pub csv: String,
+    /// 확장자 — `txt` 만 따로 받는다(상세 포함 보고서). 없거나 다른 값이면 `csv`.
+    /// 아무 확장자나 받으면 `.exe` 같은 것을 내보내기 폴더에 쓸 수 있게 된다
+    #[serde(default)]
+    pub ext: Option<String>,
 }
 
 /// 내보내기 파일 이름. `20260830-141203_summary-service.csv`
 pub fn file_name(input: &SaveCsvInput) -> String {
-    format!("{}_{}.csv", sanitize(&input.stamp), sanitize(&input.name))
+    let ext = if input.ext.as_deref() == Some("txt") { "txt" } else { "csv" };
+    format!("{}_{}.{ext}", sanitize(&input.stamp), sanitize(&input.name))
 }
 
 /// 저장한다. 돌려주는 값은 만들어진 파일의 전체 경로다.
@@ -60,7 +65,17 @@ mod tests {
             name: name.to_string(),
             stamp: "20260830-141203".to_string(),
             csv: csv.to_string(),
+            ext: None,
         }
+    }
+
+    #[test]
+    fn 확장자는_txt_만_따로_받고_나머지는_csv() {
+        let mut i = input("xlog-report", "x");
+        i.ext = Some("txt".into());
+        assert!(file_name(&i).ends_with("_xlog-report.txt"));
+        i.ext = Some("exe".into());
+        assert!(file_name(&i).ends_with(".csv"), "아무 확장자나 쓰면 안 된다");
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

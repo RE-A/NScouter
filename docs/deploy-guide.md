@@ -243,7 +243,8 @@ git push origin 0.6.1
 (`workflow_dispatch`, main 에서). 그때는 `package.json` 의 버전으로 태그를 그 커밋에 만든다.
 
 - 태그는 숫자만(`0.6.1`), 릴리스 이름은 `v0.6.1`, **프리릴리스**로 만든다 — 지금까지의 릴리스와 같은 모양
-- 붙는 것은 설치본이 아니라 단일 실행 파일 `nscouter.exe` 하나다 (`tauri build --no-bundle`).
+- 붙는 것은 설치본이 아니라 단일 실행 파일 하나다 (`tauri build --no-bundle`). 이름에 버전이 붙는다 — `nscouter-0.10.3.exe`.
+  config.json 은 exe 와 같은 폴더에서 읽으므로, 새 판을 같은 폴더에 두면 이름이 달라도 설정을 그대로 쓴다.
   WebView2 는 윈도우 10/11 에 기본으로 있다
 - 태그와 `package.json` · `tauri.conf.json` · `Cargo.toml` 의 버전이 다르면 **빌드 전에 멈춘다**
 - 리눅스에서 윈도우용으로 교차 빌드(`cargo-xwin`)도 되지만 MSVC 런타임을 마이크로소프트 서버에서 받아야 한다.
