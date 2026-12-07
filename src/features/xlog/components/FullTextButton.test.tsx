@@ -63,6 +63,20 @@ describe('에러 스택', () => {
     render(<ErrorDetail text="java.lang.IllegalStateException: closed" />);
     expect(screen.queryByRole('button', { name: '전문 보기' })).toBeNull();
   });
+
+  it('스택 없는 한 줄이라도 잘렸으면 펼치기·전문 보기를 띄운다', () => {
+    const msg = 'org.springframework.web.util.NestedServletException: Request processing failed; nested exception is '
+      + 'com.amazonaws.services.s3.model.AmazonS3Exception: The AWS Access Key Id you provided does not exist in our records. '
+      + '(Service: Amazon S3; Status Code: 403; Error Code: InvalidAccessKeyId)';
+    render(<ErrorDetail text={msg} />);
+    expect(screen.queryByText(/InvalidAccessKeyId/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /펼치기/ }));
+    expect(screen.getByText(/InvalidAccessKeyId/)).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: '전문 보기' }));
+    expect(screen.getByRole('dialog').textContent).toContain('InvalidAccessKeyId');
+  });
 });
 
 describe('요약 탭', () => {

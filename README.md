@@ -12,6 +12,8 @@ Java 기반 Eclipse RCP 클라이언트를 **Tauri + Rust + React + TypeScript**
 - **실시간 스캐터 차트** — Canvas + Uint8Array PointMap으로 초당 수만 점 렌더링
 - **크로스 플랫폼** — Windows / macOS / Linux 단일 코드베이스
 
+원본 클라이언트와 무엇이 다른지(같은 콜렉터에 함께 붙여 잰 메모리 실측 포함)는 **[원본보다 나아진 점](docs/why-nscouter.md)** 에 정리했다.
+
 ---
 
 ## 스택

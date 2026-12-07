@@ -1222,6 +1222,8 @@ export async function saveCsvExport(input: {
   name: string;
   stamp: string;
   csv: string;
+  /** `txt` 면 텍스트 파일(상세 포함 보고서). 없으면 CSV */
+  ext?: 'txt';
 }): Promise<string> {
   return invoke<string>('save_csv_export', { input });
 }

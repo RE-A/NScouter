@@ -288,9 +288,13 @@ impl AppState {
         let paths: Vec<&std::path::Path> = dbs.iter().map(|d| d.path()).collect();
         let mine = crate::cache::prune_others(&dir, &paths, budget);
         let each = mine / dbs.len() as u64;
-        for db in &dbs {
-            db.set_max_bytes(each);
-        }
+        // 줄였으면 지우고 파일을 다시 쓴다(`VACUUM`) — 몇 초 걸릴 수 있어 비동기 일꾼을 막지 않게 따로 돈다
+        let _ = tokio::task::spawn_blocking(move || {
+            for db in &dbs {
+                db.set_max_bytes(each);
+            }
+        })
+        .await;
     }
 
     /// 콜렉터를 다 끊는다 — 연결·풀·캐시를 버리고 목록을 비운다

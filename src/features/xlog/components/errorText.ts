@@ -7,6 +7,12 @@ export interface ErrorSummary {
   rest: string;
   /** 접힌 줄 수 — 펼치기 버튼에 쓴다 */
   restLines: number;
+  /**
+   * 자르기 전의 첫 줄. `head` 가 잘렸을 때(`HEAD_MAX`)만 `head` 와 다르다 —
+   * **잘랐으면 볼 길을 줘야 한다.** 스택 없는 한 줄짜리 에러(`…AmazonS3Exception: The AWS Access Key Id you provided does not exist…`)는
+   * 펼칠 스택이 없어 단추가 안 떴고, 잘린 뒤를 볼 수 없었다
+   */
+  fullHead: string;
   isEmpty: boolean;
 }
 
@@ -28,10 +34,11 @@ export function summarizeError(raw: string): ErrorSummary {
   while (i < lines.length && lines[i].trim() === '') i++;
 
   if (i >= lines.length) {
-    return { head: '', rest: '', restLines: 0, isEmpty: true };
+    return { head: '', rest: '', restLines: 0, isEmpty: true, fullHead: '' };
   }
 
-  let head = lines[i].trim();
+  const fullHead = lines[i].trim();
+  let head = fullHead;
   if (head.length > HEAD_MAX) {
     head = head.slice(0, HEAD_MAX - 1) + '…';
   }
@@ -45,5 +52,6 @@ export function summarizeError(raw: string): ErrorSummary {
     rest: restLines.join('\n'),
     restLines: restLines.length,
     isEmpty: false,
+    fullHead,
   };
 }

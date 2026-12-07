@@ -114,6 +114,8 @@ import {
 import { ContextMenu } from './components/ContextMenu';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { errorLine, xlogCsv } from './features/xlog/components/xlogCsv';
+import { mapLimited, xlogReport, type ReportItem } from './features/xlog/components/xlogReport';
+import { loadXLogDetail } from './features/xlog/hooks/useXLogDetail';
 import { subscribe } from './features/xlog/api/subscribe';
 import { passesFilter } from './features/xlog/engine/rectSelect';
 import { alertWatchMessage } from './features/xlog/utils/alertWatch';
@@ -2979,6 +2981,7 @@ export default function App({ windowLabel }: {
                       agentMap={agentMap}
                       activeXlog={detailState.xlog ?? null}
                       getCached={getCached}
+                      resolve={resolve}
                       textVersion={textVersion}
                       onRowClick={handleRowClick}
                       yAxisMode={config.yAxisMode}
@@ -3326,6 +3329,8 @@ interface XLogTableProps {
   agentMap: Map<number, string>;
   activeXlog: SXLog | null;
   getCached: (typeKey: string, hash: number) => string | undefined;
+  /** 상세 포함 보고서가 프로파일의 해시를 풀 때 쓴다 */
+  resolve: (typeKey: string, hashes: number[], date?: string) => Promise<Record<number, string>>;
   /** 값 자체는 안 쓰고, 텍스트 캐시가 채워졌을 때 다시 그리기 위한 신호다 */
   textVersion?: number;
   onRowClick: (xlog: SXLog) => void;
@@ -3466,6 +3471,7 @@ function XLogTable({
   agentMap,
   activeXlog,
   getCached,
+  resolve,
   textVersion,
   onRowClick,
   yAxisMode,
@@ -3563,6 +3569,54 @@ function XLogTable({
     [xlogs, searchHits, sort, sortNames, shown, agentMap, getCached],
   );
 
+  // ── 오른쪽 클릭 → 상세 포함 보고서 ──
+  // 보이는 목록(최대 500건)의 프로파일을 받아 «전문 보기» 모양으로 이어 붙인 .txt 하나.
+  // 한 건이 요청 하나라 수백 건이면 수십 초 걸린다 — 진행을 보이고 멈출 수 있게 한다.
+  // 동시에 4건씩: 콜렉터는 연결 하나에 요청 하나라, 한꺼번에 던지면 다른 조회까지 막힌다
+  const [report, setReport] = useState<{ done: number; total: number } | null>(null);
+  const reportSignal = useRef<{ cancelled: boolean }>({ cancelled: false });
+  const exportReport = useCallback(async () => {
+    const rows = shown;
+    if (rows.length === 0) return;
+    const signal = { cancelled: false };
+    reportSignal.current = signal;
+    setSaved(null);
+    setReport({ done: 0, total: rows.length });
+    const items = await mapLimited<SXLog, ReportItem>(
+      rows,
+      REPORT_PARALLEL,
+      async x => {
+        const objName = agentMap.get(x.objHash) ?? `#${x.objHash}`;
+        const fallbackService = getCached('service', x.service) ?? `[0x${x.service.toString(16)}]`;
+        try {
+          const { profile, texts } = await loadXLogDetail(x, resolve);
+          return { xlog: x, objName, serviceName: texts[x.service] ?? fallbackService, steps: profile.steps, texts };
+        } catch (e) {
+          const err = getCached('error', x.error);
+          return {
+            xlog: x,
+            objName,
+            serviceName: fallbackService,
+            steps: null,
+            texts: err !== undefined ? { [x.error]: err } : {},
+            failure: e instanceof Error ? e.message : String(e),
+          };
+        }
+      },
+      done => setReport({ done, total: rows.length }),
+      signal,
+    );
+    setReport(null);
+    if (signal.cancelled) return;
+    const now = Date.now();
+    const text = xlogReport(items, new Date(now).toLocaleString());
+    saveCsvExport({ name: 'xlog-report', stamp: toFileStamp(now), csv: text, ext: 'txt' })
+      .then(path => setSaved({ path }))
+      .catch(e => setSaved({ error: String(e) }));
+  }, [shown, agentMap, getCached, resolve]);
+  // 목록을 떠나면(판을 닫으면) 받던 것을 멈춘다
+  useEffect(() => () => { reportSignal.current.cancelled = true; }, []);
+
   return (
     <div
       className="flex h-full flex-col bg-surface"
@@ -3586,8 +3640,34 @@ function XLogTable({
             ...(cut > 0
               ? [{ label: `${t('CSV 로 내보내기 — 고른 전부')} ${cut.toLocaleString()}${t('건')}`, onSelect: () => exportCsv(true) }]
               : []),
+            {
+              label: `${t('상세 포함 보고서(.txt) — 보이는 목록')} ${shown.length.toLocaleString()}${t('건')}`,
+              onSelect: () => void exportReport(),
+              divider: true,
+              disabled:
+                report !== null
+                  ? t('보고서를 만드는 중입니다')
+                  : shown.length === 0
+                    ? t('보이는 행이 없습니다')
+                    : undefined,
+            },
           ]}
         />
+      )}
+      {report && (
+        <p className="shrink-0 border-b border-line px-3 py-1 text-micro text-fg-dim">
+          {t('상세 받는 중')} {report.done.toLocaleString()} / {report.total.toLocaleString()}{' '}
+          <button
+            type="button"
+            className="underline hover:text-fg"
+            onClick={() => {
+              reportSignal.current.cancelled = true;
+              setReport(null);
+            }}
+          >
+            {t('멈추기')}
+          </button>
+        </p>
       )}
       {saved && (
         <p className="shrink-0 border-b border-line px-3 py-1 text-micro text-fg-dim">
@@ -3989,6 +4069,9 @@ const TABLE_FOLDED_H = 28;
 
 /** XLog 툴바 한 줄의 높이(테두리 포함) — 툴바가 없을 때 그 자리를 같은 높이로 둔다 */
 const XLOG_TOOLBAR_H = 33;
+
+/** 상세 포함 보고서 — 프로파일을 동시에 몇 건씩 받나 */
+const REPORT_PARALLEL = 4;
 
 const TAB_LABELS: Record<TabId, string> = {
   xlog: 'XLog',
