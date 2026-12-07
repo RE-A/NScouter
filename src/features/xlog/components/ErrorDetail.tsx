@@ -22,9 +22,11 @@ interface ErrorDetailProps {
 
 export function ErrorDetail({ text, compact }: ErrorDetailProps) {
   const [open, setOpen] = useState(false);
-  const { head, rest, restLines, isEmpty } = summarizeError(text);
+  const { head, rest, restLines, isEmpty, fullHead } = summarizeError(text);
 
   if (isEmpty) return null;
+  // 첫 줄이 잘렸으면 스택이 없어도 단추를 띄운다 — 펼치면 첫 줄을 다 보인다
+  const cut = fullHead !== head;
 
   return (
     <div className={compact ? 'mt-0.5' : ''}>
@@ -32,16 +34,20 @@ export function ErrorDetail({ text, compact }: ErrorDetailProps) {
         <p
           className={`min-w-0 flex-1 break-all text-danger ${compact ? 'text-micro' : 'text-small'}`}
         >
-          {head}
+          {open ? fullHead : head}
         </p>
-        {restLines > 0 && (
+        {(restLines > 0 || cut) && (
           <span className="flex shrink-0 items-baseline gap-1">
             <Button
               size="xs"
               onClick={() => setOpen(o => !o)}
               aria-expanded={open}
             >
-              {open ? t('접기') : `${t('스택')} ${restLines}${t('줄')}`}
+              {open
+                ? t('접기')
+                : restLines > 0
+                  ? `${t('스택')} ${restLines}${t('줄')}`
+                  : `${t('펼치기')} (${fullHead.length}${t('자')})`}
             </Button>
             <FullTextButton kind="ERROR" title={previewLine(head, 60)} body={text} min={0} />
           </span>

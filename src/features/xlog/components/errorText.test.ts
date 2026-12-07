@@ -46,6 +46,8 @@ describe('summarizeError', () => {
     const r = summarizeError(long);
     expect(r.head.length).toBeLessThanOrEqual(200);
     expect(r.head.endsWith('…')).toBe(true);
+    // 자르기 전의 줄은 남긴다 — 펼치기·전문 보기가 쓴다
+    expect(r.fullHead).toBe(long);
   });
 
   it('CRLF 도 처리한다', () => {
