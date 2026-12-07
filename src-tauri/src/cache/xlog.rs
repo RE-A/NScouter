@@ -149,6 +149,10 @@ impl CacheDb {
 
     /// 파일이 상한을 넘으면 가장 오래된 XLog 부터 한 시간씩 지운다. 덮음 기록도 같이 줄인다.
     /// (SQLite 는 지운 자리를 다시 쓴다 — 파일 크기는 상한 근처에서 멈춘다)
+    ///
+    /// **XLog 를 다 지워도 넘으면 프로파일, 그다음 이름 사전을 비운다.** 예전에는 XLog 가 바닥나면 거기서 멈춰,
+    /// 이름 사전(SQL 문장 — 리터럴이 박힌 SQL 은 문장마다 따로 쌓인다)만으로 상한을 넘는 파일이 끝없이 컸다.
+    /// 둘 다 다시 받을 수 있는 것이라 비워도 잃는 것은 다시 묻는 시간뿐이다
     pub fn evict_xlog(&self, max_bytes: u64) {
         let r = self.with(|c| {
             for _ in 0..1000 {
@@ -156,7 +160,16 @@ impl CacheDb {
                     break;
                 }
                 let oldest: Option<i64> = c.query_row("SELECT MIN(end_time) FROM xlog", [], |r| r.get(0))?;
-                let Some(oldest) = oldest else { break };
+                let Some(oldest) = oldest else {
+                    for (table, what) in [("profile", "프로파일"), ("text", "이름 사전")] {
+                        if used_bytes(c)? <= max_bytes {
+                            break;
+                        }
+                        c.execute(&format!("DELETE FROM {table}"), [])?;
+                        log::info!("캐시가 XLog 를 다 지워도 상한을 넘어 {what}을 비웠다");
+                    }
+                    break;
+                };
                 let cut = oldest + EVICT_STEP_MS;
                 c.execute("DELETE FROM xlog WHERE end_time < ?1", params![cut])?;
                 c.execute("UPDATE xlog_cover SET s = ?1 WHERE s < ?1", params![cut])?;
@@ -333,5 +346,18 @@ mod tests {
         db.evict_xlog(1); // 무조건 넘게 — 다 지울 때까지
         assert!(db.xlog_page(&[1], 0, i64::MAX, 10).is_empty());
         assert!(!db.xlog_covered(&[1], 0, 10), "지운 구간은 덮었다고 하면 안 된다");
+    }
+
+    #[test]
+    fn 이름_사전만으로_상한을_넘어도_비운다() {
+        // XLog 가 없으면 예전에는 거기서 멈춰 사전이 끝없이 컸다
+        let db = CacheDb::open_in_memory().unwrap();
+        let texts: Vec<(String, i32, String)> =
+            (0..2000).map(|i| ("sql".to_string(), i, format!("select * from t where id = {i} {}", "x".repeat(500)))).collect();
+        db.put_texts(&texts);
+        assert!(db.used_bytes() > 512 * 1024);
+        db.evict_xlog(256 * 1024);
+        assert!(db.used_bytes() <= 256 * 1024, "상한 아래로 내려와야 한다: {}", db.used_bytes());
+        assert!(db.texts("sql", &[1]).is_empty());
     }
 }

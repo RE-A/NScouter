@@ -130,12 +130,35 @@ impl CacheDb {
         self.max_bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 상한을 바꾼다. 줄었으면 바로 정리한다
+    /// 상한을 바꾼다. 줄었으면 바로 정리하고 **파일도 줄인다**
+    ///
+    /// SQLite 는 지운 자리를 비워 둘 뿐 파일을 줄이지 않는다 — 평소에는 그 자리를 다시 써서 상한 근처에 멈추지만,
+    /// 상한을 5GB → 1GB 로 내리면 속은 1GB 인데 디스크에는 5GB 가 그대로 남았다. 빈 자리가 크면 `VACUUM` 으로 돌려준다.
+    /// (`VACUUM` 은 파일을 새로 쓰므로 큰 파일에서 몇 초 걸린다 — 부르는 쪽이 일꾼 스레드에서 부른다)
     pub fn set_max_bytes(&self, v: u64) {
         let before = self.max_bytes.swap(v, std::sync::atomic::Ordering::Relaxed);
         if v < before {
             self.evict_xlog(v);
             self.evict_profiles(profile::max_rows(v));
+            self.shrink_if_sparse();
+        }
+    }
+
+    /// 빈 자리가 파일의 1/4 를 넘고 32MB 보다 크면 파일을 줄인다
+    pub fn shrink_if_sparse(&self) {
+        let r = self.with(|c| {
+            let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            let free: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+            let free_bytes = free * size;
+            if free_bytes > 32 * 1024 * 1024 && free * 4 > pages {
+                c.execute_batch("VACUUM;")?;
+                log::info!("캐시 파일을 줄였다 — 빈 자리 {}MB", free_bytes / 1024 / 1024);
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            log::warn!("캐시 파일 줄이기 실패: {e}");
         }
     }
 
@@ -228,6 +251,26 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 상한을_줄이면_디스크의_파일도_줄어든다() {
+        // 예전에는 속을 지워도 빈 자리가 파일에 남아 디스크가 그대로였다
+        let dir = std::env::temp_dir().join(format!("nscouter-cache-shrink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = CacheDb::open(&dir, "t").unwrap();
+        let texts: Vec<(String, i32, String)> =
+            (0..40_000).map(|i| ("sql".to_string(), i, format!("select {i} {}", "x".repeat(1500)))).collect();
+        db.put_texts(&texts);
+        db.with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")).unwrap();
+        let before = std::fs::metadata(db.path()).unwrap().len();
+        assert!(before > 50 * 1024 * 1024, "준비가 모자라다: {before}");
+        db.set_max_bytes(1024 * 1024);
+        db.with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")).unwrap();
+        let after = std::fs::metadata(db.path()).unwrap().len();
+        assert!(after < before / 4, "파일이 줄어야 한다: {before} → {after}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn 콜렉터_키는_파일_이름으로_쓸_수_있다() {
