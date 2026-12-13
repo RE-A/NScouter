@@ -61,6 +61,12 @@ describe('ingestReplays', () => {
     expect(ingestReplays([], c, new Set(), NONE, NOW).map(r => r.key)).toEqual(['new']);
   });
 
+  it('이미 든 것이 또 와도 한 번만', () => {
+    const c = cols([{ txid: 'a', end: NOW, elapsed: 100 }]);
+    const once = ingestReplays([], c, new Set(), NONE, NOW);
+    expect(ingestReplays(once, c, new Set(), NONE, NOW)).toHaveLength(1);
+  });
+
   it('시작은 끝 − 경과, 에러 표시', () => {
     const [r] = ingestReplays([], cols([{ txid: 'a', end: NOW, elapsed: 300, error: 5 }]), new Set(), NONE, NOW);
     expect(r).toMatchObject({ start: NOW - 300, end: NOW, error: true, arrivedAt: NOW });

@@ -30,4 +30,14 @@ describe('panelMenuItems', () => {
     items[0].onSelect();
     expect(open.mock.calls).toEqual([['counter', 'TPS'], ['xlog']]);
   });
+
+  it('서비스 마디에만 맨 위에 «서비스 판» — 호스트 묶음에는 없다', () => {
+    const open = vi.fn();
+    const items = panelMenuItems(open, 'tomcat', true);
+    expect(items[0].label).toContain('서비스 판');
+    items[0].onSelect();
+    expect(open).toHaveBeenCalledWith('service');
+    expect(panelMenuItems(() => {}, 'tomcat').some(i => i.label.includes('서비스 판'))).toBe(false);
+    expect(panelMenuItems(() => {}, 'linux', true).some(i => i.label.includes('서비스 판'))).toBe(false);
+  });
 });

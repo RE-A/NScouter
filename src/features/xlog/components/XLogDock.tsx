@@ -275,7 +275,7 @@ function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
   const [menu, setMenu] = useState<ScreenPoint | null>(null);
   /** 카운터 전부를 펼친 메뉴인가 — 처음에는 자주 보는 것만 둔다(전부 두면 40여 줄이라 고르기 어려웠다) */
   const [allCounters, setAllCounters] = useState(false);
-  const others: PanelKind[] = ['eq', 'active', 'summary', 'serviceGroup', 'alert', 'visualize', 'counterBoard'];
+  const others: PanelKind[] = ['service', 'eq', 'active', 'summary', 'serviceGroup', 'alert', 'visualize', 'counterBoard'];
   const frequent = new Set<string>(JAVAEE_MENU_COUNTERS);
   const counterItem = (c: { name: string; label: string }, i: number): MenuItem => ({
     label: `${t('카운터')} · ${t(c.label)}`,

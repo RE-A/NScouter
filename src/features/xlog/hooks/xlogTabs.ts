@@ -45,10 +45,12 @@ export type PanelKind =
   /** 예전 Visualize 탭 통째 — KPI · 인스턴스 격자 · 타임라인 · 분포 · 느린 서비스 */
   | 'visualize'
   /** 예전 Counter 탭 통째 — EQ · 요약 · 토폴로지 · 서비스 그룹 · 카운터 구역(앱 · 호스트 · 5분 · 커넥션 풀) */
-  | 'counterBoard';
+  | 'counterBoard'
+  /** 서비스 하나 — 위에 서비스 전체(XLog 로 센다), 아래에 Task 한 줄씩. ECS 처럼 Task 여럿으로 갈린 서비스용 */
+  | 'service';
 
 export const PANEL_KINDS: readonly PanelKind[] = [
-  'xlog', 'counter', 'eq', 'active', 'summary', 'serviceGroup', 'alert', 'visualize', 'counterBoard',
+  'xlog', 'counter', 'eq', 'active', 'summary', 'serviceGroup', 'alert', 'visualize', 'counterBoard', 'service',
 ];
 
 /** 판 종류 이름 — 탭 이름의 기본값 */
@@ -62,6 +64,7 @@ export const PANEL_KIND_LABEL: Record<PanelKind, string> = {
   alert: 'Alert',
   visualize: 'Visualize',
   counterBoard: '카운터 전체',
+  service: '서비스',
 };
 
 /** 탭 하나가 쥐는 것 */

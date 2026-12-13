@@ -22,6 +22,7 @@ import { TopologyPanel } from './features/xlog/components/TopologyPanel';
 import { FiveMinCounterChart } from './features/xlog/components/FiveMinCounterChart';
 import { ServiceGroupPanel } from './features/xlog/components/ServiceGroupPanel';
 import { VisualizeTab } from './features/visualize/VisualizeTab';
+import { ServicePanel } from './features/service/ServicePanel';
 import { XLogSearchBar } from './features/xlog/components/XLogSearchBar';
 import { WideSearchDialog, type WideSearchValues } from './features/xlog/components/WideSearchDialog';
 import { SavedProfileDialog } from './features/xlog/components/SavedProfileDialog';
@@ -330,6 +331,9 @@ const JAVAEE_CHARTS: CounterName[] = [
 /** 애플리케이션 구역 각주에 쓸 표시명 목록 */
 const JAVAEE_UNCOLLECTED_LABEL = JAVAEE_UNCOLLECTED_COUNTERS.map(c => counterMeta(c).disp).join(' · ');
 
+/** 카운터 스트림을 듣는 판 — 보이면 그 판의 서버를 스트림에 합친다 */
+const COUNTER_STREAM_KINDS: ReadonlySet<PanelKind> = new Set<PanelKind>(['counter', 'counterBoard', 'service', 'active', 'visualize']);
+
 const ALL_CHART_COUNTERS: CounterName[] = [
   ...JAVAEE_CHARTS,
   ...HOST_CHART_COUNTERS,
@@ -507,6 +511,11 @@ export default function App({ windowLabel }: {
     setXLogTabs(s => openPinned(s, kind, target, counter));
     setSelectedXLogs([]);
   }, []);
+  /** 서비스 판의 Task 줄 — 그 Task 하나로 고정 판을 옆에 연다 */
+  const openTaskPanel = useCallback(
+    (objHash: number, kind: 'active' | 'xlog') => handleOpenPanel({ services: new Set(), hashes: new Set([objHash]) }, kind),
+    [handleOpenPanel],
+  );
   /** 판을 열고 나서 격자로 정렬하라는 신호 — 바뀔 때마다 XLogDock 이 한 번 정렬한다 */
   const [arrangeReq, setArrangeReq] = useState<{ n: number; keys?: readonly string[] }>({ n: 0 });
   /**
@@ -601,6 +610,8 @@ export default function App({ windowLabel }: {
    */
   const dupRef = useRef<DupState>(EMPTY_DUP);
   const [dupNames, setDupNames] = useState<ReadonlyMap<number, DupSuspect>>(() => new Map());
+  /** 서비스 판에 넘길 «이름이 겹친 것으로 보이는» 서버 */
+  const dupHashSet = useMemo<ReadonlySet<number>>(() => new Set(dupNames.keys()), [dupNames]);
   const publishDup = useCallback(() => {
     const next = dupSuspects(dupRef.current);
     setDupNames(prev => {
@@ -2052,7 +2063,7 @@ export default function App({ windowLabel }: {
   // 실시간 XLog 판과 **Active 목록 판**(트래픽 차트가 이 스트림을 쓴다) — 다른 종류의 판은 이 스트림을 안 쓴다
   // 통계 화면에 있는 동안은 판이 내려가 있다 — 받아도 그릴 데가 없어 버린다. 돌아오면 판이 서며 지난 구간을 채운다
   const liveVisible = activeTab !== 'xlog' ? [] : xlogTabs.tabs.filter(
-    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && (kindOf(t) === 'xlog' || kindOf(t) === 'active'),
+    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && (kindOf(t) === 'xlog' || kindOf(t) === 'active' || kindOf(t) === 'service'),
   );
   const streamKey = (() => {
     // 지금 판도 보이는 판이라 아래에 든다 — 지금 판이 카운터 판·과거 XLog 판이면 그 서버는 받지 않는다
@@ -2169,7 +2180,8 @@ export default function App({ windowLabel }: {
    */
   /** 보이는 카운터 판들이 그릴 서버 — 카운터 스트림에 합친다 */
   const counterPanelSig = xlogTabs.tabs
-    .filter(tb => (kindOf(tb) === 'counter' || kindOf(tb) === 'counterBoard') && xlogTabs.panes.includes(tb.key))
+    // Active 판(초당 처리)·Visualize 판(서버별 칸)도 이 스트림을 듣는다 — 빼면 지금 판이 아닐 때 그 판의 값이 멎는다
+    .filter(tb => COUNTER_STREAM_KINDS.has(kindOf(tb)) && xlogTabs.panes.includes(tb.key))
     .flatMap(tb => [...tb.filter.objHashSet])
     .sort((a, b) => a - b)
     .join(',');
@@ -2434,6 +2446,17 @@ export default function App({ windowLabel }: {
               serviceOf={serviceOf}
               onOpenTxid={openSummaryTxid}
               onDrill={drillToXLog}
+            />
+          );
+        case 'service':
+          return (
+            <ServicePanel
+              enabled={on}
+              tasks={picked}
+              agentMap={agentMap}
+              service={tab.selection.services.size === 1 && tab.selection.hashes.size === 0 ? [...tab.selection.services][0] : null}
+              onOpenTask={openTaskPanel}
+              dupHashes={dupHashSet}
             />
           );
         default:

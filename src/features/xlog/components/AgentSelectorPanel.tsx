@@ -465,7 +465,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
                         const types = [...new Set(group.agents.map(a => a.obj_type))];
                         setGroupMenu({
                           items: [
-                            ...panelMenuItems((k, c) => onOpenPanel(target, k, c), types.length === 1 ? types[0] : null),
+                            ...panelMenuItems((k, c) => onOpenPanel(target, k, c), types.length === 1 ? types[0] : null, isService),
                             ...eachItem,
                           ],
                           x: e.clientX,

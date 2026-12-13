@@ -51,11 +51,14 @@ export function ingestReplays(
 ): Replay[] {
   const view = now - REPLAY_DELAY_MS;
   const out = prev.slice();
+  // 스트림이 다시 열리면 최근 것이 또 온다 — 이미 든 것은 다시 넣지 않는다(겹쳐 그려져 «지나가는 중» 만 부푼다)
+  const held = new Set(prev.map(r => r.key));
   const n = cols.end_time.length;
   for (let i = 0; i < n; i++) {
     if (picked.size > 0 && !picked.has(cols.obj_hash[i])) continue;
     const key = cols.txid[i];
-    if (seenActive.has(key)) continue;
+    if (seenActive.has(key) || held.has(key)) continue;
+    held.add(key);
     const end = cols.end_time[i];
     if (end + LEAVE_MS < view) continue;
     out.push({ key, start: end - Math.max(0, cols.elapsed[i]), end, error: cols.error[i] !== 0, arrivedAt: now });
