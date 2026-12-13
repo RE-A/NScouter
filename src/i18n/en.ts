@@ -53,6 +53,8 @@ export const EN: Record<string, string> = {
   '실시간 트래픽': 'Live traffic',
   '세로축': 'y-axis',
   '돌고 있음': 'In flight',
+  '지나가는 중': 'Passing',
+  '조회 사이에 끝난 짧은 요청을 끝난 XLog 로 조금 늦게(2.5초) 다시 흘립니다': 'Short requests that finished between polls are replayed from completed XLogs, 2.5 s behind',
   '초당 처리': 'per second',
   '눌러서 상세 보기': 'click to open details',
   '왼쪽에서 들어와 가운데서 처리되고 오른쪽으로 빠집니다 · 오래 걸릴수록 위로 뜹니다':

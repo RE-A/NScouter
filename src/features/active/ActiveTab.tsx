@@ -278,6 +278,7 @@ export const ActiveTab = memo(function ActiveTab({
           polledAt={feed.at}
           tps={tps}
           onPickLive={setDetail}
+          picked={picked}
         />
       </section>
 
