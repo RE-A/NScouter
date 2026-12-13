@@ -331,6 +331,8 @@ const JAVAEE_CHARTS: CounterName[] = [
 /** 애플리케이션 구역 각주에 쓸 표시명 목록 */
 const JAVAEE_UNCOLLECTED_LABEL = JAVAEE_UNCOLLECTED_COUNTERS.map(c => counterMeta(c).disp).join(' · ');
 
+/** XLog 스트림을 듣는 판 — Active(흐름 다시 보기)·서비스 판·Visualize(KPI 를 XLog 로 셀 때)도 끝난 XLog 를 쓴다 */
+const XLOG_STREAM_KINDS: ReadonlySet<PanelKind> = new Set<PanelKind>(['xlog', 'active', 'service', 'visualize']);
 /** 카운터 스트림을 듣는 판 — 보이면 그 판의 서버를 스트림에 합친다 */
 const COUNTER_STREAM_KINDS: ReadonlySet<PanelKind> = new Set<PanelKind>(['counter', 'counterBoard', 'service', 'active', 'visualize']);
 
@@ -2067,7 +2069,7 @@ export default function App({ windowLabel }: {
   // 실시간 XLog 판과 **Active 목록 판**(트래픽 차트가 이 스트림을 쓴다) — 다른 종류의 판은 이 스트림을 안 쓴다
   // 통계 화면에 있는 동안은 판이 내려가 있다 — 받아도 그릴 데가 없어 버린다. 돌아오면 판이 서며 지난 구간을 채운다
   const liveVisible = activeTab !== 'xlog' ? [] : xlogTabs.tabs.filter(
-    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && (kindOf(t) === 'xlog' || kindOf(t) === 'active' || kindOf(t) === 'service'),
+    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && XLOG_STREAM_KINDS.has(kindOf(t)),
   );
   const streamKey = (() => {
     // 지금 판도 보이는 판이라 아래에 든다 — 지금 판이 카운터 판·과거 XLog 판이면 그 서버는 받지 않는다
@@ -2360,6 +2362,20 @@ export default function App({ windowLabel }: {
    * Counter·Active 탭의 컴포넌트를 그대로 쓰고, 묻기는 **보이는 판만** 한다(`enabled`).
    * 매 렌더 새로 심는 ref 라 판 컴포넌트를 다시 세우지 않고 최신 값을 읽는다.
    */
+  /**
+   * 판의 고르기를 **죽은 Task 까지** 푼 것 — 지난 구간·어제 곡선용(`resolvePastSelection`). 후보는 지금 목록과 이 앱이 본 기록.
+   * 내용이 같으면 같은 Set 을 돌려준다 — 판을 그릴 때마다 새 Set 이면 그걸 쓰는 곡선이 매번 다시 접힌다
+   */
+  const historicCacheRef = useRef(new Map<string, { key: string; set: ReadonlySet<number> }>());
+  const historicOf = (tab: XLogTab): ReadonlySet<number> => {
+    const candidates = mergeCandidates(objects, [...objectHistory().values()].map(asAgent));
+    const set = resolvePastSelection(tab.selection, candidates, groupRule);
+    const key = [...set].sort((a, b) => a - b).join(',');
+    const hit = historicCacheRef.current.get(tab.key);
+    if (hit && hit.key === key) return hit.set;
+    historicCacheRef.current.set(tab.key, { key, set });
+    return set;
+  };
   const renderOtherPanelRef = useRef<(tab: XLogTab, visible: boolean) => ReactNode>(() => null);
   renderOtherPanelRef.current = (tab: XLogTab, visible: boolean) => {
     const kind = kindOf(tab);
@@ -2434,6 +2450,8 @@ export default function App({ windowLabel }: {
               agentMap={agentMap}
               onDrill={drillToXLog}
               onDrillService={drillToService}
+              dupHashes={dupHashSet}
+              historic={historicOf(tab)}
             />
           );
         }

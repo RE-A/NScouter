@@ -24,6 +24,7 @@ import { KPI_DEFS, type KpiId } from './kpi';
 import { DEFAULT_THRESHOLDS, toThresholds, type ThresholdMap } from './threshold';
 import { useInstanceKpis } from './useInstanceKpis';
 import { useKpiSamples } from './useKpiSamples';
+import { useXLogKpis } from './useXLogKpis';
 import { usePastCounters, type CounterQuery } from './usePastCounters';
 import { useYesterday } from './useYesterday';
 import { sameTimeYesterday, yesterdayValue } from './yesterday';
@@ -65,6 +66,13 @@ interface VisualizeTabProps {
    * 같은 글자를 다시 쳐야 하면 순위를 본 보람이 없다.
    */
   onDrillService: (serviceName: string) => void;
+  /** 이름이 겹친 것으로 보이는 서버(E2). 고른 것 중에 있으면 TPS·응답·에러를 XLog 로 세는 것이 기본이다 */
+  dupHashes?: ReadonlySet<number>;
+  /**
+   * **지난 구간·어제를 볼 때의 대상** — 고른 서비스의 죽은 Task 까지(`resolvePastSelection`). 없으면 `picked`.
+   * ECS 는 재배포마다 Task 가 갈려, 살아 있는 Task 로만 거르면 어제·한 시간 전 곡선이 비었다(검토 E4)
+   */
+  historic?: ReadonlySet<number>;
 }
 
 /** 고른 Family 가 없을 때 넘기는 빈 목록. 렌더마다 새 배열을 만들면 훅이 매번 다시 돈다 */
@@ -80,8 +88,23 @@ export const VisualizeTab = memo(function VisualizeTab({
   agentMap,
   onDrill,
   onDrillService,
+  dupHashes,
+  historic,
 }: VisualizeTabProps) {
-  const { kpis, lastReceivedAt } = useKpiSamples(enabled, picked);
+  const pastPicked = historic ?? picked;
+  const counterKpis = useKpiSamples(enabled, picked);
+  const { lastReceivedAt } = counterKpis;
+  /**
+   * TPS·응답·에러를 어디서 세나. null 이면 저절로 — 이름이 겹친 서버를 보고 있으면 XLog(카운터는 한 대 몫이다), 아니면 카운터
+   */
+  const [kpiSource, setKpiSource] = useState<'counter' | 'xlog' | null>(null);
+  const dupInPicked = dupHashes !== undefined && [...picked].some(h => dupHashes.has(h));
+  const source = kpiSource ?? (dupInPicked ? 'xlog' : 'counter');
+  const xlogKpis = useXLogKpis(enabled && source === 'xlog', picked);
+  const kpis = useMemo(
+    () => (source === 'xlog' ? { ...counterKpis.kpis, tps: xlogKpis.tps, elapsed: xlogKpis.elapsed, error: xlogKpis.error } : counterKpis.kpis),
+    [source, counterKpis.kpis, xlogKpis],
+  );
   const { samples } = useInstanceKpis(enabled, picked);
   const [thresholds, setThresholds] = useState<ThresholdMap>(DEFAULT_THRESHOLDS);
   const [showThresholds, setShowThresholds] = useState(false);
@@ -142,7 +165,7 @@ export const VisualizeTab = memo(function VisualizeTab({
     return rowsOf;
   }, [javaeeTypes, hostTypes, families]);
 
-  const past = usePastCounters(enabled, queries, range, picked);
+  const past = usePastCounters(enabled, queries, range, pastPicked);
 
   // ── 어제 이 시각 ────────────────────────────────────────
   //
@@ -164,10 +187,10 @@ export const VisualizeTab = memo(function VisualizeTab({
     const out = new Map<KpiId, number | null>();
     for (const def of KPI_DEFS) {
       const series = yesterdayRaw.get(def.counter);
-      out.set(def.id, series ? yesterdayValue(series, picked, def.counter, at) : null);
+      out.set(def.id, series ? yesterdayValue(series, pastPicked, def.counter, at) : null);
     }
     return out;
-  }, [yesterdayRaw, picked, anchor]);
+  }, [yesterdayRaw, pastPicked, anchor]);
 
   // ── 이 구간에 무엇이 있었나 ──────────────────────────
   //
@@ -178,7 +201,7 @@ export const VisualizeTab = memo(function VisualizeTab({
   const insight = useRangeInsight(
     enabled && showInsight,
     families.has('javaee') ? javaeeTypes : NO_TYPES,
-    picked,
+    pastPicked,
     range,
   );
 
@@ -197,6 +220,21 @@ export const VisualizeTab = memo(function VisualizeTab({
           title={t('지금')}
           subtitle={t('2초마다 갱신')}
           action={
+            <span className="flex items-center gap-2">
+            {/* TPS·응답·에러의 출처. 이름이 같은 Task 들이면 카운터는 한 대 몫이라 XLog 로 세야 맞다 */}
+            <span className="flex items-center gap-0.5 text-micro" title={t('TPS·응답·에러율을 무엇으로 세나 — 카운터는 콜렉터 값, XLog 는 받은 트랜잭션으로 직접 센다(이름이 같은 Task 들도 합이 맞다)')}>
+              <span className="text-fg-dim">{t('TPS·응답·에러')}</span>
+              {(['counter', 'xlog'] as const).map(k => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setKpiSource(k)}
+                  className={`rounded px-1.5 py-0.5 ${source === k ? 'bg-accent/15 text-accent-bright' : 'text-fg-muted hover:text-fg'}`}
+                >
+                  {k === 'counter' ? t('카운터') : 'XLog'}
+                </button>
+              ))}
+            </span>
             <button
               onClick={() => setShowThresholds(true)}
               title={t('어떤 수부터 노랗고 빨간지 정합니다')}
@@ -204,6 +242,7 @@ export const VisualizeTab = memo(function VisualizeTab({
             >
               {t('임계값')}
             </button>
+            </span>
           }
         />
 
