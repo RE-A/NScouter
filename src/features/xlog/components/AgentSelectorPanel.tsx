@@ -54,6 +54,8 @@ interface AgentSelectorPanelProps {
    * 그 서버의 카운터·Active 는 그중 1대 몫이라, 목록에서부터 알아야 한다
    */
   dupNames?: ReadonlyMap<number, DupSuspect>;
+  /** 판이 여럿일 때 이 트리가 고치는 판의 이름. 없으면 줄을 안 그린다 */
+  editing?: string;
 }
 
 export const AgentSelectorPanel = memo(function AgentSelectorPanel({
@@ -71,6 +73,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   groupBy,
   onGroupByChange,
   dupNames,
+  editing,
 }: AgentSelectorPanelProps) {
   // 색 칸은 getAgentColor 를 그릴 때 읽는다. 서버 색의 기준이 바뀌면(서비스로 묶기 —
   // App 의 setAgentColorKey) 다시 그려야 칸이 XLog 점과 같은 색이 된다.
@@ -289,7 +292,17 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
       {/* 헤더
           "SERVICES" 레이블은 패널 타이틀바와 글자까지 같은 중복이었다.
           그 자리에 실제로 모르는 값 — 살아 있는 개수 — 를 놓는다. */}
-      <div className="flex shrink-0 items-center justify-between border-b border-line px-2.5 py-1.5">
+      {/* **좁으면 두 줄로 접는다** — 한 줄에 우겨 넣으면 오른쪽 `n대 선택 ✕` 가 잘려, 몇 대를 골랐는지와 푸는 단추를 함께 잃었다(검토 U4) */}
+      {editing && (
+        // 판이 여럿이면 이 트리가 **어느 판**을 고치는지 적는다 — 위 툴바의 «고치는 판» 과 같은 말(검토 U3)
+        <div
+          className="flex shrink-0 items-center gap-1 truncate border-b border-line bg-accent/5 px-2.5 py-1 text-micro text-fg-dim"
+          title={t('왼쪽 트리는 지금 판의 고르기를 보여 주고 고칩니다. 다른 판을 고치려면 그 판을 누르세요')}
+        >
+          {t('고치는 판')} <span className="truncate font-semibold text-accent-bright">{editing}</span>
+        </div>
+      )}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-1 border-b border-line px-2.5 py-1.5">
         <span className="text-micro text-fg-dim">
           {isConnected ? (
             <>

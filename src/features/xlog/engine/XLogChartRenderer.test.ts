@@ -362,6 +362,44 @@ describe('XLogChartRenderer — 끌어서 고르기', () => {
     expect(h.renderer.querySelection(box, [ok, err]).map(p => p.txid)).toEqual(['err']);
     expect(h.renderer.querySelectionUnfiltered(box, [ok, err]).map(p => p.txid)).toEqual(['ok', 'err']);
   });
+  it('다 고른 사각형은 창이 흘러도 고른 시각에 붙어 같이 움직인다', () => {
+    const h = setup();
+    draw(h, [], { selection: sel });
+    h.renderer.anchorSelection(sel);
+
+    // 창이 6초(폭의 1/10) 흐른다 — 같은 시각은 왼쪽으로 1/10 폭만큼 간다
+    const shift = LAYOUT.plotAreaWidth / 10;
+    h.renderer.render([], DEFAULT_FILTER, { start: START + 6_000, end: START + SPAN + 6_000 }, sel);
+
+    const stroke = opsOf(h.ctx, 'strokeRect');
+    const [x, y, w, hh] = stroke[stroke.length - 1].args as number[];
+    expect(x).toBeCloseTo(200 - shift);
+    expect(y).toBeCloseTo(100);
+    expect(w).toBeCloseTo(100);
+    expect(hh).toBeCloseTo(150);
+  });
+
+  it('놓으면 다시 받은 픽셀 사각형을 그린다', () => {
+    const h = setup();
+    draw(h, [], { selection: sel });
+    h.renderer.anchorSelection(sel);
+    h.renderer.anchorSelection(null);
+    h.renderer.render([], DEFAULT_FILTER, { start: START + 6_000, end: START + SPAN + 6_000 }, sel);
+
+    const stroke = opsOf(h.ctx, 'strokeRect');
+    expect(stroke[stroke.length - 1].args).toEqual([200, 100, 100, 150]);
+  });
+
+  it('세로축을 바꾸면 붙든 값을 놓는다 — 값의 뜻이 달라진다', () => {
+    const h = setup();
+    draw(h, [], { selection: sel });
+    h.renderer.anchorSelection(sel);
+    h.renderer.updateConfig({ ...DEFAULT_CHART_CONFIG, yAxisMode: 'sqlTime' });
+    h.renderer.render([], DEFAULT_FILTER, { start: START + 6_000, end: START + SPAN + 6_000 }, sel);
+
+    const stroke = opsOf(h.ctx, 'strokeRect');
+    expect(stroke[stroke.length - 1].args).toEqual([200, 100, 100, 150]);
+  });
 });
 
 describe('XLogChartRenderer — 찍은 자리 되묻기', () => {

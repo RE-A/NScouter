@@ -1393,4 +1393,5 @@ export const EN: Record<string, string> = {
   '최근 30초 최고': 'Peak in the last 30 s',
   'TPS·응답·에러율을 무엇으로 세나 — 카운터는 콜렉터 값, XLog 는 받은 트랜잭션으로 직접 센다(이름이 같은 Task 들도 합이 맞다)': 'Where TPS, response and error rate come from — Counter is the collector value, XLog counts the received transactions directly (correct even when tasks share a name)',
   'TPS·응답·에러': 'TPS · resp · errors',
+  '왼쪽 트리는 지금 판의 고르기를 보여 주고 고칩니다. 다른 판을 고치려면 그 판을 누르세요': 'The tree shows and edits the current panel’s selection. Click another panel to edit it',
 };

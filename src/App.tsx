@@ -2888,6 +2888,9 @@ export default function App({ windowLabel }: {
             groupBy={agentGroupBy}
             onGroupByChange={setAgentGroupBy}
             dupNames={dupNames}
+            {...(activeTab === 'xlog' && xlogTabs.panes.length > 1
+              ? { editing: xlogTabLabels[xlogTabs.tabs.findIndex(tb => tb.key === xlogTabs.activeKey)] }
+              : {})}
           />
         </Pane>
 

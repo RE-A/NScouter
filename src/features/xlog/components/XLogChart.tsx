@@ -533,7 +533,12 @@ export const XLogChart = memo(function XLogChart({
           <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded border border-line-strong bg-overlay px-3 py-1 text-micro text-fg-muted shadow-lg">
             {t('과거 구간 채우는 중…')} <span className="tnum font-mono text-fg">
               {backfill.loaded.toLocaleString()}
-            </span>{t('건')}
+            </span>
+            {/* 끝을 알려 준다 — 숫자만 오르면 언제 다 차는지 모른다(검토 U6). 짐작이라 «약» 이다 */}
+            {backfill.expected !== null && backfill.expected > backfill.loaded && (
+              <span className="tnum font-mono"> / {t('약')} {backfill.expected.toLocaleString()}</span>
+            )}
+            {t('건')}
           </div>
         )}
 

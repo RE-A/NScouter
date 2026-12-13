@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { loadBackfill } from '../api/pastXLog';
 import { XLogDataStore } from '../store/XLogDataStore';
 import { xlogPackToSXLog } from '../types/xlog';
-import { planBackfill, planGap, type BackfillCoverage } from '../types/backfill';
+import { estimateBackfill, planBackfill, planGap, type BackfillCoverage, type BackfillJob } from '../types/backfill';
 import { yyyymmdd } from '../types/timeRange';
 import { serverNow } from '../utils/serverClock';
 
@@ -33,6 +33,8 @@ export interface UseLiveBackfillResult {
   loading: boolean;
   /** 이번에 채운 건수. 화면이 «뒤늦게 들어오는 중» 이라고 말할 근거다 */
   loaded: number;
+  /** 채울 구간의 대략 건수(`estimateBackfill`). 모르면 null — «1,000/약 13,000» 처럼 끝을 알려 준다 */
+  expected: number | null;
   /**
    * 너무 많아 다 못 채웠는가.
    *
@@ -69,6 +71,9 @@ export function useLiveBackfill(
 ): UseLiveBackfillResult {
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(0);
+  const [expected, setExpected] = useState<number | null>(null);
+  const guess = (jobs: readonly BackfillJob[]) =>
+    setExpected(estimateBackfill(store.getAll().map(x => x.endTime), jobs, serverNow()));
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,6 +121,7 @@ export function useLiveBackfill(
       setError(null);
       setLoaded(0);
       setTruncated(false);
+      guess(plan.jobs);
 
       let total = 0;
       const run = async () => {
@@ -189,6 +195,7 @@ export function useLiveBackfill(
       setError(null);
       setLoaded(0);
       setTruncated(false);
+      guess([job]);
       let total = 0;
       loadBackfill(
         { objHashes: job.objHashes, date: yyyymmdd(job.stime), stime: job.stime, etime: job.etime },
@@ -216,5 +223,5 @@ export function useLiveBackfill(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, enabled]);
 
-  return { loading, loaded, truncated, error };
+  return { loading, loaded, expected, truncated, error };
 }
