@@ -121,6 +121,15 @@ import { passesFilter } from './features/xlog/engine/rectSelect';
 import { alertWatchMessage } from './features/xlog/utils/alertWatch';
 import { groupAlerts, quietAlerts, type AlertBurst, type AlertRow } from './features/xlog/utils/alertGroups';
 import { useAlertStream } from './features/xlog/hooks/useAlertStream';
+import {
+  EMPTY_DUP,
+  dupSuspects,
+  isDupAlert,
+  observeAddresses,
+  observeDupAlert,
+  type DupState,
+  type DupSuspect,
+} from './features/xlog/hooks/dupNames';
 import { MAX_DETAIL_TABS, useXLogDetailTabs } from './features/xlog/hooks/useXLogDetailTabs';
 import {
   activeTab as activeXLogTab,
@@ -587,6 +596,35 @@ export default function App({ windowLabel }: {
    */
   const markAlertsRead = alertStream.markRead;
   /**
+   * 이름이 겹친 것으로 보이는 서버 (`dupNames.ts`). 명단(10초)마다 주소를 들이고, 콜렉터의 `MAYBE_OBJ_DUP` 알림도 들인다.
+   * 상태는 ref 에 두고 화면에는 **결과(서버 → 근거)** 만 올린다 — 명단마다 다시 그릴 까닭이 없다
+   */
+  const dupRef = useRef<DupState>(EMPTY_DUP);
+  const [dupNames, setDupNames] = useState<ReadonlyMap<number, DupSuspect>>(() => new Map());
+  const publishDup = useCallback(() => {
+    const next = dupSuspects(dupRef.current);
+    setDupNames(prev => {
+      const same =
+        prev.size === next.size &&
+        [...next].every(([h, d]) => prev.get(h)?.addresses.join() === d.addresses.join() && prev.get(h)?.byAlert === d.byAlert);
+      return same ? prev : next;
+    });
+  }, []);
+  /** 이미 들인 알림 — 같은 알림을 두 번 세지 않게 시각·글로 가른다 */
+  const dupAlertSeen = useRef(new Set<string>());
+  useEffect(() => {
+    let changed = false;
+    for (const a of alertStream.alerts) {
+      if (!isDupAlert(a.title)) continue;
+      const id = `${a.time}|${a.message}`;
+      if (dupAlertSeen.current.has(id)) continue;
+      dupAlertSeen.current.add(id);
+      dupRef.current = observeDupAlert(dupRef.current, a.message, objectsRef.current, Date.now());
+      changed = true;
+    }
+    if (changed) publishDup();
+  }, [alertStream.alerts, publishDup]);
+  /**
    * 알림을 서비스 단위로 묶는다 (alertGroups.ts). **명단이 갱신될 때마다 다시 판정한다** —
    * 새 Task 가 옛 Task 보다 늦게 뜨는 배포에서는 처음엔 «없음» 이다가 1분 뒤 «교체» 가 된다.
    * objectHistory 는 명단을 받을 때 같이 갱신되므로 objects 가 그 신호다.
@@ -980,6 +1018,9 @@ export default function App({ windowLabel }: {
   // AgentSelectorPanel 은 XLog 탭에서만 마운트되므로 그쪽에 의존하면
   // 다른 탭으로 접속했을 때 카운터가 영영 시작되지 않는다. 여기서 직접 조회한다.
   useEffect(() => {
+    // 다른 콜렉터의 주소 자국이 남으면 엉뚱한 서버가 «겹침» 으로 뜬다 — 접속마다 새로 센다
+    dupRef.current = EMPTY_DUP;
+    publishDup();
     if (!isConnected) { setCounterHashes({ javaee: [], host: [], datasource: [] }); return; }
     let cancelled = false;
     // **지난번 기록부터 들인다** (objectTimeline.ts). 첫 목록이 오기 전에 들여야 껐던 사이에
@@ -1019,6 +1060,9 @@ export default function App({ windowLabel }: {
         // **받은 그대로(fresh)를 적는다.** 잠시 남겨 둔 것(mergeObjects)은 지금 상태가 아니다.
         const now = Date.now();
         observeObjects(fresh, now);
+        // 주소가 왔다 갔다 하면 이름이 겹친 것이다 — 받은 그대로(fresh)를 본다
+        dupRef.current = observeAddresses(dupRef.current, fresh, now);
+        publishDup();
         // (메인 창만) 파일에 남긴다 — 두 창이 같은 파일을 덮으면 서로 지운다. 뗀 창은 읽기만 한다
         if (isMain && serverId && now - lastSaved >= 60_000) {
           lastSaved = now;
@@ -2191,6 +2235,14 @@ export default function App({ windowLabel }: {
     },
     [agentMap],
   );
+  /** 화면에 띄운 판들이 보는 서버 중 이름이 겹친 것 — 띠를 띄울지 */
+  const dupInView = useMemo(
+    () =>
+      [...dupNames.keys()].filter(h =>
+        xlogTabs.tabs.some(tb => xlogTabs.panes.includes(tb.key) && tb.filter.objHashSet.has(h)),
+      ),
+    [dupNames, xlogTabs.tabs, xlogTabs.panes],
+  );
   const xlogTabLabels = useMemo(() => xlogTabLabelsOf(xlogTabs.tabs, pinTarget), [xlogTabs.tabs, pinTarget]);
   /**
    * 고른 서버가 없는 판에 띄울 말 — **크게 말하는 것은 지금 판 하나뿐이다.** 판마다 같은 말을 크게 띄우면
@@ -2787,6 +2839,7 @@ export default function App({ windowLabel }: {
             onAgentsLoaded={handleAgentsLoaded}
             groupBy={agentGroupBy}
             onGroupByChange={setAgentGroupBy}
+            dupNames={dupNames}
           />
         </Pane>
 
@@ -2825,6 +2878,9 @@ export default function App({ windowLabel }: {
               onPastRangeChange={handlePastRangeChange}
               onWideSearch={() => setShowWideSearch(true)}
               onOpenFilters={() => setShowFilters(true)}
+              {...(xlogTabs.panes.length > 1
+                ? { editing: xlogTabLabels[xlogTabs.tabs.findIndex(tb => tb.key === xlogTabs.activeKey)] }
+                : {})}
             />
           ) : (
             // 툴바와 **같은 높이**로 둔다 — 판을 오갈 때 이 줄 높이가 바뀌어 아래 판들이 몇 px 씩 튀었다
@@ -2837,6 +2893,21 @@ export default function App({ windowLabel }: {
               {dashboardHasXLog && (
                 <span className="text-fg-faint">— {t('XLog 조건(모드·구간·거름)은 XLog 판을 누르면 여기 나옵니다')}</span>
               )}
+            </div>
+          )}
+          {dupInView.length > 0 && (
+            // 이름이 겹친 서버를 보는 중 — 카운터·Active 는 그중 1대 몫이다. 화면이 조용히 틀린 값을 보이지 않게 말한다
+            <div
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1 text-micro text-warn"
+            >
+              <span aria-hidden>⚠</span>
+              <span className="min-w-0 truncate">
+                {t('이름이 겹친 서버')}: <b>{dupInView.map(h => shortName(agentMap.get(h) ?? `#${h}`)).join(', ')}</b>
+                {' — '}
+                {t('Task 여러 개가 같은 obj_name 을 써서 카운터·Active·스레드는 그중 1대 몫만 보입니다. XLog(점·목록)는 전부 옵니다')}
+              </span>
+              <span className="ml-auto shrink-0 text-fg-faint">{t('고치는 법: 사용자 가이드 «같은 이름을 여러 인스턴스가 쓸 때»')}</span>
             </div>
           )}
           {/* 분할 배치.

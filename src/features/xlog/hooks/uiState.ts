@@ -16,7 +16,7 @@ import { PANE } from '../../../components/paneSizing';
 import type { GroupBy } from '../components/agentTree';
 import { normalizeColWidths, type XLogColWidths } from '../components/xlogColumns';
 import type { PatternRule, XLogChartConfig, XLogFilterState, YAxisMode } from '../types/xlog';
-import { initialTabs, MAX_PANES, MAX_XLOG_TABS, PANEL_KINDS, setRatio, type PanelKind, type XLogTab, type XLogTabsState } from './xlogTabs';
+import { initialTabs, kindOf, MAX_PANES, MAX_XLOG_TABS, PANEL_KINDS, setRatio, type PanelKind, type XLogTab, type XLogTabsState } from './xlogTabs';
 import type { XLogMode } from '../types/timeRange';
 import type { SerializedDockview } from 'dockview-react';
 import { decodeDock, encodeDock } from './dockLayout';
@@ -308,9 +308,22 @@ export function toTabs(
   // **지금 판과 같은 것을 고른 탭은 따라감, 다른 것을 고른 탭은 고정**으로 옮긴다
   if (rows.some(r => (r as XLogTabPrefs).pinned === undefined)) {
     const cur = out.tabs.find(t => t.key === out.activeKey) ?? out.tabs[0];
-    return { ...out, tabs: out.tabs.map(t => (sameSelection(t.selection, cur.selection) ? t : { ...t, pinned: true })) };
+    return pinExtraFollowingXLogs({ ...out, tabs: out.tabs.map(t => (sameSelection(t.selection, cur.selection) ? t : { ...t, pinned: true })) });
   }
-  return out;
+  return pinExtraFollowingXLogs(out);
+}
+
+/**
+ * **따라감(🔗) XLog 판은 하나만 남긴다.** 0.10.2 전에는 복제한 XLog 판도 따라감으로 열려, 그때 저장한 배치를
+ * 읽으면 XLog 판 여럿이 트리를 함께 썼다 — 한 판의 서버를 바꾸면 다른 판도 바뀌어 «판마다 다르게» 가 안 됐다.
+ * 지금 판이 따라감 XLog 면 그 판을, 아니면 첫 따라감 XLog 판을 남기고 나머지는 **지금 고른 그대로** 고정한다.
+ * 카운터·EQ 같은 다른 종류 판은 그대로 둔다 — 그 판들은 트리를 따라가는 것이 쓰임새다.
+ */
+export function pinExtraFollowingXLogs(s: XLogTabsState): XLogTabsState {
+  const following = s.tabs.filter(t => kindOf(t) === 'xlog' && !t.pinned);
+  if (following.length <= 1) return s;
+  const keep = following.find(t => t.key === s.activeKey) ?? following[0];
+  return { ...s, tabs: s.tabs.map(t => (kindOf(t) === 'xlog' && !t.pinned && t.key !== keep.key ? { ...t, pinned: true } : t)) };
 }
 
 /**

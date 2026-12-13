@@ -31,6 +31,7 @@ import { JAVAEE_MENU_COUNTERS } from './panelMenu';
 import { PanelErrorBoundary } from '../../../components/PanelErrorBoundary';
 import { kindOf, MAX_XLOG_TABS, PANEL_KIND_LABEL, type PanelKind, type SplitDir, type XLogTab } from '../hooks/xlogTabs';
 import { gridMoves, opsFromSplit } from '../hooks/dockLayout';
+import { filterChips } from './filterChips';
 import { t } from '../../../i18n';
 
 /** 우리 토큰을 따르는 판 테마 (`styles/dockview-theme.css`) */
@@ -362,8 +363,20 @@ function GroupActions({ activePanel, group, api }: IDockviewHeaderActionsProps) 
     [setSlot, group.id, key, wide],
   );
   const pinned = key !== undefined && ctx.tabs.get(key)?.pinned === true;
+  const tab = key !== undefined ? ctx.tabs.get(key) : undefined;
+  // 이 판에 걸린 거름 — 툴바는 지금 판 것뿐이라, 다른 판에 무엇이 걸렸는지는 여기서만 보인다
+  const chips = tab && kindOf(tab) === 'xlog' ? filterChips(tab.filter) : [];
   return (
     <div className="flex h-full min-w-0 items-center gap-1 pr-1">
+      {chips.length > 0 && (
+        <span
+          className="flex min-w-0 shrink items-center gap-1 truncate text-micro"
+          title={`${t('이 판의 거름')}: ${chips.join(' · ')}`}
+        >
+          <span className="truncate rounded bg-warn/15 px-1 text-warn">{chips[0]}</span>
+          {chips.length > 1 && <span className="shrink-0 text-fg-faint">+{chips.length - 1}</span>}
+        </span>
+      )}
       <div ref={ref} className="flex min-w-0 items-center" />
       {key && (
         // **이 판이 트리를 따라가나.** 원본 스카우터의 «대상이 박힌 창» 이 고정 판이다

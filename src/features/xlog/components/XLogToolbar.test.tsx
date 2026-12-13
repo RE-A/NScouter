@@ -231,3 +231,25 @@ describe('좁은 폭', () => {
     expect(screen.getByRole('button', { name: '트랜잭션 찾기' }).textContent).toBe('');
   });
 });
+
+describe('고치는 판 표시', () => {
+  const base = {
+    filter: DEFAULT_FILTER,
+    onFilterChange: vi.fn(),
+    mode: 'live' as XLogMode,
+    onModeChange: vi.fn(),
+    pastRange: null,
+    onPastRangeChange: vi.fn(),
+  };
+
+  it('판이 여럿일 때 넘겨 받은 판 이름을 맨 앞에 적는다', () => {
+    render(<XLogToolbar {...base} editing="실시간 · order" />);
+    expect(screen.getByText('실시간 · order')).toBeTruthy();
+    expect(screen.getByText(/고치는 판/)).toBeTruthy();
+  });
+
+  it('판이 하나면(이름을 안 넘기면) 적지 않는다', () => {
+    render(<XLogToolbar {...base} />);
+    expect(screen.queryByText(/고치는 판/)).toBeNull();
+  });
+});

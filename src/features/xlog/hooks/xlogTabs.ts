@@ -197,14 +197,16 @@ function autoTitle(tab: XLogTab): string {
 export function tabLabels(
   tabs: readonly XLogTab[],
   /**
-   * 고정 판의 대상 이름 — 있으면 붙인 이름이 없는 고정 판에 `실시간 · 결제` 처럼 덧붙인다(원본의 `XLog - 대상`).
-   * 고정 판이 여럿이면 이름만으로는 어느 서비스인지 알 수 없었다(`실시간 2`, `실시간 3` …)
+   * 판의 대상 이름 — 있으면 붙인 이름이 없는 판에 `실시간 · 결제` 처럼 덧붙인다(원본의 `XLog - 대상`).
+   * 고정 판이 여럿이면 이름만으로는 어느 서비스인지 알 수 없었다(`실시간 2`, `실시간 3` …).
+   * **따라감 판에도 붙인다** — 예전에는 고정 판만 붙여, 나란히 띄운 따라감 판은 `실시간` 뿐이라 무엇을 보는지 몰랐다
    */
   targetOf?: (sel: GroupSelection) => string | null,
 ): string[] {
   const base = (tab: XLogTab): string => {
     const name = tabTitle(tab);
-    if (!tab.pinned || !targetOf || (tab.title?.trim() ?? '') !== '') return name;
+    // Alert 판은 고른 서버와 상관없이 전부를 보여 준다 — 대상을 붙이면 거른 것으로 읽힌다
+    if (!targetOf || kindOf(tab) === 'alert' || (tab.title?.trim() ?? '') !== '') return name;
     const target = targetOf(tab.selection);
     return target ? `${name} · ${target}` : name;
   };

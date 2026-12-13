@@ -15,6 +15,7 @@ import {
   toTabs,
   fromTabs,
   fromSplit,
+  pinExtraFollowingXLogs,
 } from './uiState';
 import { MAX_XLOG_TABS } from './xlogTabs';
 import { presetDashboard } from './dashboards';
@@ -405,8 +406,42 @@ describe('트리 따라감 / 고정 저장', () => {
       undefined,
       { panes: [0, 1], active: 0 },
     );
-    expect(s.tabs.map(t => !!t.pinned)).toEqual([false, true, false]);
+    // 같은 것을 고른 세 번째 탭도 고정이 된다 — 따라감 XLog 판은 하나만 남긴다(아래)
+    expect(s.tabs.map(t => !!t.pinned)).toEqual([false, true, true]);
     expect(s.tabs.map(t => [...t.selection.services].join())).toEqual(['pay', 'order', 'pay']);
+  });
+
+  it('따라감 XLog 판이 여럿이면 지금 판 하나만 따라감 — 나머지는 고른 그대로 고정 (0.10.2 전 배치)', () => {
+    const s = toTabs(
+      [
+        { sel_services: ['pay'], stime: 0, etime: 0, pinned: false },
+        { sel_services: ['pay'], stime: 0, etime: 0, pinned: false, kind: 'counter', counter: 'TPS' },
+        { sel_services: ['pay'], stime: 0, etime: 0, pinned: false },
+      ],
+      undefined,
+      undefined,
+      { panes: [0, 1, 2], active: 2 },
+    );
+    // 지금 판(2번)이 따라감으로 남고, 0번 XLog 는 고정. 카운터 판은 그대로 따라감
+    expect(s.tabs.map(t => !!t.pinned)).toEqual([true, false, false]);
+    expect([...s.tabs[0].selection.services]).toEqual(['pay']);
+  });
+
+  it('지금 판이 XLog 가 아니면 첫 따라감 XLog 판을 남긴다', () => {
+    const s = pinExtraFollowingXLogs(
+      toTabs(
+        [
+          { stime: 0, etime: 0, pinned: false, kind: 'eq' },
+          { stime: 0, etime: 0, pinned: true },
+          { stime: 0, etime: 0, pinned: false },
+          { stime: 0, etime: 0, pinned: false },
+        ],
+        undefined,
+        undefined,
+        { panes: [0], active: 0 },
+      ),
+    );
+    expect(s.tabs.map(t => !!t.pinned)).toEqual([false, true, false, true]);
   });
 });
 

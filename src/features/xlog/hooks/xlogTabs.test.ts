@@ -537,3 +537,18 @@ describe('tabLabels — 고정 판 이름에 대상', () => {
     expect(tabLabels(renamed.tabs, name)).toContain('결제');
   });
 });
+
+describe('판 이름에 대상', () => {
+  const target = (sel: { services: ReadonlySet<string> }) => [...sel.services][0] ?? null;
+  it('따라감 판에도 대상을 붙인다 — 나란히 띄우면 무엇을 보는지 알아야 한다', () => {
+    const s0 = initialTabs();
+    const s = { ...s0, tabs: s0.tabs.map(t => ({ ...t, selection: { services: new Set(['order']), hashes: new Set<number>() } })) };
+    expect(tabLabels(s.tabs, target)).toEqual(['실시간 · order']);
+  });
+  it('Alert 판에는 붙이지 않는다 — 고른 서버로 거르지 않는다', () => {
+    const s = addPanel(initialTabs(), 'alert');
+    const sel = { services: new Set(['order']), hashes: new Set<number>() };
+    const tabs = s.tabs.map(t => ({ ...t, selection: sel }));
+    expect(tabLabels(tabs, target)).toEqual(['실시간 · order', 'Alert']);
+  });
+});

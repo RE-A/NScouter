@@ -34,6 +34,11 @@ interface XLogToolbarProps {
   onWideSearch?: () => void;
   /** 필터 창을 연다 */
   onOpenFilters?: () => void;
+  /**
+   * 판이 여럿 보일 때 **이 툴바가 고치는 판** 이름. 있으면 맨 앞에 적는다 — 툴바는 하나이고 지금 판 것인데,
+   * 그 판이 어느 것인지 판 머리 강조로만 알려서 다른 판을 고치고 «판마다 다르게 안 된다» 로 읽혔다
+   */
+  editing?: string;
   // 둘 다 **없으면 버튼을 안 그린다** — 떼어 낸 창은 그 창들이 메인 창 탭을 고치므로 두지 않는다
 }
 
@@ -111,6 +116,7 @@ export function XLogToolbar({
   onPastRangeChange,
   onWideSearch,
   onOpenFilters,
+  editing,
 }: XLogToolbarProps) {
   const { ref: rowRef, fold } = useFold(mode);
   /** 인라인 칸이 내려가 있나 — 그러면 서비스·IP·응답 조건도 `필터` 쪽 개수에 센다 */
@@ -164,6 +170,14 @@ export function XLogToolbar({
         data-fold={fold}
         className={`flex items-center gap-x-3 gap-y-1 ${fold >= MAX_FOLD ? 'flex-wrap' : 'flex-nowrap'}`}
       >
+      {editing !== undefined && (
+        <span
+          className="flex max-w-40 shrink-0 items-center gap-1 truncate rounded bg-accent/15 px-1.5 py-0.5 text-micro text-accent-bright"
+          title={t('툴바와 왼쪽 트리는 이 판을 고칩니다. 다른 판을 고치려면 그 판을 누르세요')}
+        >
+          {t('고치는 판')} <span className="truncate font-semibold">{editing}</span>
+        </span>
+      )}
       {/* 모드가 나머지 전부의 의미를 바꾸므로 맨 앞이다 */}
       <div className="flex shrink-0 overflow-hidden rounded border border-line-control">
         {(['live', 'past'] as XLogMode[]).map(m => (
