@@ -68,8 +68,8 @@ interface XLogDockProps {
   onSendToMain?: (key: string) => void;
   /** 판을 고정(📌)하거나 트리 따라감(🔗)으로 푼다 */
   onPin: (key: string, pinned: boolean) => void;
-  /** `+` 메뉴로 판을 연다 — XLog 는 지금 판 복제, 나머지는 그 종류 */
-  onAddPanel: (kind: PanelKind, counter?: string) => void;
+  /** `+` 메뉴로 판을 연다 — XLog 는 지금 판 복제, 나머지는 그 종류. `beside` 면 지금 판 옆에 나란히, 아니면 같은 묶음의 탭으로 */
+  onAddPanel: (kind: PanelKind, counter?: string, beside?: boolean) => void;
   /** `+` 메뉴의 카운터 목록 */
   counterChoices: readonly { name: string; label: string }[];
   /** 배치가 바뀌었다 (판 이름 = 탭 키) */
@@ -99,9 +99,9 @@ export interface DockCtx {
   onDetach: (key: string, at?: ScreenPoint) => void;
   onSendToMain?: (key: string) => void;
   onPin: (key: string, pinned: boolean) => void;
-  /** 판을 모두 격자로 다시 나눈다 */
-  onArrange: () => void;
-  onAddPanel: (fromKey: string, kind: PanelKind, counter?: string) => void;
+  /** 판을 격자로 다시 나눈다 — `only` 를 주면 그 판들만(그 자리에서), 없으면 전부 */
+  onArrange: (only?: readonly string[]) => void;
+  onAddPanel: (fromKey: string, kind: PanelKind, counter?: string, beside?: boolean) => void;
   counterChoices: readonly { name: string; label: string }[];
 }
 
@@ -261,7 +261,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
 }
 
 /** 판 묶음 머리, 탭들 바로 뒤 — `+ 탭` */
-function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
+function GroupAdd({ activePanel, api, group }: IDockviewHeaderActionsProps) {
   const ctx = useDock();
   const key = activePanel?.id;
   // 좁은 판은 `⊞` 를 머리에서 뺀다 — 머리가 넘치면 dockview 가 탭 이름을 `∨ 1` 로 접어 탭이 숨은 것처럼 보였다.
@@ -275,11 +275,30 @@ function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
   const [menu, setMenu] = useState<ScreenPoint | null>(null);
   /** 카운터 전부를 펼친 메뉴인가 — 처음에는 자주 보는 것만 둔다(전부 두면 40여 줄이라 고르기 어려웠다) */
   const [allCounters, setAllCounters] = useState(false);
+  /**
+   * 같은 자리의 탭으로 열 것인가. **기본은 옆에 나란히**다 — 판을 더하는 것은 대개 견주려는 것인데,
+   * 탭으로 열면 지금 판이 그 뒤로 숨고, 나란히 두려면 탭을 끌어야 하는데 그 안내가 화면에 없었다(검토 S4)
+   */
+  const [asTab, setAsTab] = useState(false);
+  /**
+   * `⊞` 메뉴. **기본은 이 묶음의 탭만** 그 자리에서 나눈다 — 예전에는 화면 전체를 다시 깔아, 원본 기본 배치에서 누르면
+   * Alert·카운터·EQ 까지 8개가 바둑판으로 섞였고 되돌릴 수 없었다(검토 S5). 전체는 메뉴에서 따로 고른다
+   */
+  const [gridMenu, setGridMenu] = useState<ScreenPoint | null>(null);
+  const groupKeys = group.panels.map(p => p.id);
+  /** 메뉴를 닫은 뒤 같은 자리에 다시 띄운다 — 메뉴 안에서 보기를 바꿀 때 */
+  const reopen = (f: () => void) => {
+    const at = menu;
+    requestAnimationFrame(() => {
+      f();
+      setMenu(at);
+    });
+  };
   const others: PanelKind[] = ['service', 'eq', 'active', 'summary', 'serviceGroup', 'alert', 'visualize', 'counterBoard'];
   const frequent = new Set<string>(JAVAEE_MENU_COUNTERS);
   const counterItem = (c: { name: string; label: string }, i: number): MenuItem => ({
     label: `${t('카운터')} · ${t(c.label)}`,
-    onSelect: () => key && ctx.onAddPanel(key, 'counter', c.name),
+    onSelect: () => key && ctx.onAddPanel(key, 'counter', c.name, !asTab),
     ...(i === 0 ? { divider: true } : {}),
   });
   const items: MenuItem[] =
@@ -288,19 +307,18 @@ function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
       : allCounters
         ? ctx.counterChoices.map((c, i) => ({ ...counterItem(c, i), divider: false }))
         : [
-            { label: `XLog — ${t('지금 판 복제')}`, onSelect: () => ctx.onAddPanel(key, 'xlog') },
-            ...others.map(k => ({ label: t(PANEL_KIND_LABEL[k]), onSelect: () => ctx.onAddPanel(key, k) })),
+            { label: `XLog — ${t('지금 판 복제')}`, onSelect: () => ctx.onAddPanel(key, 'xlog', undefined, !asTab) },
+            ...others.map(k => ({ label: t(PANEL_KIND_LABEL[k]), onSelect: () => ctx.onAddPanel(key, k, undefined, !asTab) })),
             ...ctx.counterChoices.filter(c => frequent.has(c.name)).map(counterItem),
             {
               label: `${t('카운터')} · ${t('전체 목록')} (${ctx.counterChoices.length})…`,
               // 같은 자리에 카운터 전부를 다시 띄운다 — 메뉴가 닫힌 뒤 다음 틀에 연다
-              onSelect: () => {
-                const at = menu;
-                requestAnimationFrame(() => {
-                  setAllCounters(true);
-                  setMenu(at);
-                });
-              },
+              onSelect: () => reopen(() => setAllCounters(true)),
+            },
+            {
+              label: asTab ? `✓ ${t('같은 자리 탭으로 열기')}` : t('같은 자리 탭으로 열기'),
+              divider: true,
+              onSelect: () => reopen(() => setAsTab(v => !v)),
             },
           ];
   return (
@@ -312,6 +330,7 @@ function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
         onClick={e => {
           const r = e.currentTarget.getBoundingClientRect();
           setAllCounters(false);
+          setAsTab(false);
           setMenu({ x: r.left, y: r.bottom + 2 });
         }}
         title={ctx.full ? t('탭은 최대 16개입니다') : t('판 추가 — XLog(지금 판 복제) · EQ · Active · 카운터 …')}
@@ -332,14 +351,38 @@ function GroupAdd({ activePanel, api }: IDockviewHeaderActionsProps) {
         )}
       {roomy && <button
         type="button"
-        onClick={ctx.onArrange}
+        onClick={e => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setGridMenu({ x: r.left, y: r.bottom + 2 });
+        }}
         disabled={ctx.tabs.size <= 1}
-        title={t('판을 모두 격자로 고르게 나눕니다 (받아 둔 점은 그대로)')}
+        title={t('격자로 정렬 — 이 묶음의 탭만, 또는 판 전체 (받아 둔 점은 그대로)')}
         aria-label={t('격자로 정렬')}
         className="btn-ghost px-1.5 py-0.5 text-micro"
       >
         ⊞
       </button>}
+      {gridMenu &&
+        createPortal(
+          <ContextMenu
+            x={gridMenu.x}
+            y={gridMenu.y}
+            onClose={() => setGridMenu(null)}
+            items={[
+              {
+                label: `${t('이 묶음의 탭을 나란히')} (${groupKeys.length})`,
+                ...(groupKeys.length <= 1 ? { disabled: t('이 묶음에는 탭이 하나뿐입니다') } : {}),
+                onSelect: () => ctx.onArrange(groupKeys),
+              },
+              {
+                label: `${t('판 전체를 격자로 다시 놓기')} (${ctx.tabs.size}) — ${t('모든 판의 배치가 바뀝니다')}`,
+                divider: true,
+                onSelect: () => ctx.onArrange(),
+              },
+            ]}
+          />,
+          document.body,
+        )}
     </div>
   );
 }
@@ -674,13 +717,12 @@ export const XLogDock = memo(function XLogDock(props: XLogDockProps) {
       onDetach,
       onSendToMain,
       onPin,
-      // 단추가 클릭 이벤트를 넘기므로 감싼다 — 그대로 주면 이벤트가 `only` 로 들어간다
-      onArrange: () => arrange(),
-      onAddPanel: (fromKey: string, kind: PanelKind, counter?: string) => {
-        // 누른 묶음의 앞 탭을 먼저 지금 탭으로 — 새 판은 그 옆(같은 묶음)에 열린다
+      onArrange: (only?: readonly string[]) => arrange(only),
+      onAddPanel: (fromKey: string, kind: PanelKind, counter?: string, beside?: boolean) => {
+        // 누른 묶음의 앞 탭을 먼저 지금 탭으로 — 새 판은 그 옆(또는 같은 묶음)에 열린다
         if (fromKey !== propsRef.current.activeKey) onActivate(fromKey);
         lastActiveRef.current = fromKey;
-        propsRef.current.onAddPanel(kind, counter);
+        propsRef.current.onAddPanel(kind, counter, beside);
       },
       counterChoices: props.counterChoices,
     }),

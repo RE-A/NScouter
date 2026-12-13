@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planBackfill, MIN_BACKFILL_MS, type BackfillCoverage } from './backfill';
+import { planBackfill, MIN_BACKFILL_MS, type BackfillCoverage, planGap } from './backfill';
 
 /** 2026-01-15 12:00:00 로컬 — 자정에서 멀어 하루 경계에 걸리지 않는다 */
 const NOW = new Date(2026, 0, 15, 12, 0, 0).getTime();
@@ -160,5 +160,29 @@ describe('planBackfill', () => {
       oldest: null,
     });
     expect(plan.jobs).toEqual([]);
+  });
+});
+
+describe('planGap — 숨어 있던 동안의 구멍', () => {
+  const now = new Date(2026, 11, 13, 12, 0, 0).getTime();
+  const base = { now, timeRangeMs: 5 * 60_000, hashes: [1, 2] };
+
+  it('숨기 직전 가장 늦은 점과 다시 보인 뒤 처음 받은 점 사이', () => {
+    expect(planGap({ ...base, hiddenNewest: now - 60_000, freshOldest: now - 2_000 })).toEqual({
+      stime: now - 60_000 + 1,
+      etime: now - 2_000 - 1,
+      objHashes: [1, 2],
+    });
+  });
+
+  it('다시 보인 뒤 받은 것이 없으면 지금까지', () => {
+    expect(planGap({ ...base, hiddenNewest: now - 60_000, freshOldest: null })?.etime).toBe(now - 1);
+  });
+
+  it('창 밖은 자르고, 짧거나 가진 것이 없으면 안 받는다', () => {
+    expect(planGap({ ...base, hiddenNewest: now - 3_600_000, freshOldest: null })?.stime).toBe(now - 5 * 60_000);
+    expect(planGap({ ...base, hiddenNewest: now - 3_000, freshOldest: null })).toBeNull();
+    expect(planGap({ ...base, hiddenNewest: null, freshOldest: null })).toBeNull();
+    expect(planGap({ ...base, hashes: [], hiddenNewest: now - 60_000, freshOldest: null })).toBeNull();
   });
 });

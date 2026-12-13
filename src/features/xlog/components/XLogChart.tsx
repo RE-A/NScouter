@@ -204,6 +204,7 @@ export const XLogChart = memo(function XLogChart({
     connected && !isPast,
     // 다시 받기(F5)도 «처음부터 채운다» 다 — 비운 저장소를 창 끝까지 다시 메운다
     `${connectionEpoch}:${refreshSignal}`,
+    active,
   );
 
   // **처음 마운트될 때는 다시 받지 않는다.** 이미 위에서 받고 있다.

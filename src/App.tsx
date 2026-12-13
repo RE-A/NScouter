@@ -499,8 +499,12 @@ export default function App({ windowLabel }: {
     [],
   );
   /** 판을 하나 연다 — `+` 메뉴. XLog 는 지금 판을 복제하고, 나머지는 그 종류의 새 판(트리 따라감) */
-  const handleAddPanel = useCallback((kind: PanelKind, counter?: string) => {
-    setXLogTabs(s => (kind === 'xlog' ? addXLogTab(s) : addXLogPanel(s, kind, counter)));
+  const handleAddPanel = useCallback((kind: PanelKind, counter?: string, beside?: boolean) => {
+    setXLogTabs(s => {
+      const next = kind === 'xlog' ? addXLogTab(s) : addXLogPanel(s, kind, counter);
+      // 옆에 나란히 — 판이 처음 놓일 때만 쓰는 표시다(`openBeside`)
+      return next === s || !beside ? next : patchXLogTab(next, next.activeKey, () => ({ openBeside: true }));
+    });
     setSelectedXLogs([]);
   }, []);
   /**
@@ -2593,6 +2597,9 @@ export default function App({ windowLabel }: {
 
   const isStreaming = isConnected;
   const hasDetail = detail.tabs.length > 0;
+  /** 상세를 옆에 붙일지 — null 이면 판 수로 정한다(여럿이면 겹쳐 띄움). 사용자가 단추로 고르면 그대로 */
+  const [detailSide, setDetailSide] = useState<boolean | null>(null);
+  const detailOverlay = xlogTabs.panes.length > 1 && detailSide !== true;
   const hasSelected = selectedXLogs.length > 0;
   /** `Ctrl+F` 를 눌렀는데 고른 트랜잭션이 없다 — 목록 머리에 안내를 몇 초 띄운다(`focus-search`) */
   const [searchNudge, setSearchNudge] = useState(0);
@@ -2875,7 +2882,7 @@ export default function App({ windowLabel }: {
                 ? clampPane(
                     w + d,
                     PANE.servicesMin,
-                    sideRoom(wsSize.w, hasDetail ? detailW : 0, hasDetail ? 2 : 1),
+                    sideRoom(wsSize.w, hasDetail && !detailOverlay ? detailW : 0, hasDetail && !detailOverlay ? 2 : 1),
                   )
                 : w,
             )
@@ -2938,7 +2945,7 @@ export default function App({ windowLabel }: {
               가용 공간과 어긋나면 패널 아래가 창 밖으로 나가 **하단 목록이 잘렸다.**
               flex 로 두면 넘칠 수가 없고, 경계를 끌어 크기를 바꿀 수 있다.
               wsSize 는 이제 배치가 아니라 **끌기 한계 계산에만** 쓴다. */}
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {/* 제목 줄은 없다 — 탭 줄이 이 판의 머리다(«XLOG» 가 탭 줄 바로 밑에 한 줄 더 있었다) */}
               <Pane className="min-h-0 flex-1">
@@ -3091,7 +3098,9 @@ export default function App({ windowLabel }: {
             </div>
 
             {hasDetail && (
-              <>
+              // **판이 여럿이면 상세를 판 위에 겹쳐 띄운다** — 옆에 붙이면 판마다 폭이 줄어 두 판이 370px 씩으로 눌렸다(검토 U2).
+              // 머리의 단추로 «옆에 붙이기» 로 바꾼다
+              <div className={detailOverlay ? 'absolute inset-y-0 right-0 z-30 flex shadow-[-8px_0_24px_rgba(0,0,0,0.25)]' : 'contents'}>
                 <Divider
                   orientation="vertical"
                   label={t('상세 패널 너비')}
@@ -3103,7 +3112,23 @@ export default function App({ windowLabel }: {
                     )
                   }
                 />
-                <Pane title="XLog Detail" className="shrink-0" style={{ width: detailW }}>
+                <Pane
+                  title="XLog Detail"
+                  className="shrink-0"
+                  style={{ width: detailW }}
+                  aside={
+                    xlogTabs.panes.length > 1 ? (
+                      <button
+                        type="button"
+                        className="rounded px-1 text-micro text-fg-muted hover:text-fg"
+                        onClick={() => setDetailSide(detailOverlay)}
+                        title={detailOverlay ? t('상세를 판 옆에 붙입니다 — 판들이 그만큼 좁아집니다') : t('상세를 판 위에 겹쳐 띄웁니다 — 판 폭은 그대로')}
+                      >
+                        {detailOverlay ? t('옆에 붙이기') : t('겹쳐 띄우기')}
+                      </button>
+                    ) : undefined
+                  }
+                >
                   {/* 탭이 하나뿐이면 머리를 두지 않는다 — 고를 것이 없는 탭 줄은 자리만 먹는다 */}
                   {detail.tabs.length > 1 && (
                     <DetailTabBar
@@ -3126,7 +3151,7 @@ export default function App({ windowLabel }: {
                     fromFile={detail.activeKey?.startsWith('file:') ?? false}
                   />
                 </Pane>
-              </>
+              </div>
             )}
           </div>
         </div>

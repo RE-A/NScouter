@@ -111,3 +111,27 @@ export function planBackfill(input: BackfillInput): BackfillPlan {
 
   return { jobs, next: { hashes: [...new Set([...known, ...hashes])] } };
 }
+
+/**
+ * **숨어 있던 동안의 구멍.**
+ *
+ * 판 묶음 뒤쪽 탭은 받지도 그리지도 않는다(받는 것은 보이는 판만). 다시 앞으로 꺼내면 그때부터 받으므로
+ * 숨은 동안의 구간이 빈 채 남았다 — 실측 45초 공백(검토 문서 U1).
+ *
+ * 숨기 직전 가진 가장 늦은 점(`hiddenNewest`)과 다시 보인 뒤 처음 받은 점(`freshOldest`) 사이를 받는다.
+ * 다시 보인 뒤 아직 받은 것이 없으면 지금까지. 창 밖·오늘 아닌 쪽은 자른다. 짧으면 안 받는다.
+ */
+export function planGap(input: {
+  now: number;
+  timeRangeMs: number;
+  hashes: readonly number[];
+  hiddenNewest: number | null;
+  freshOldest: number | null;
+}): BackfillJob | null {
+  const { now, timeRangeMs, hashes, hiddenNewest, freshOldest } = input;
+  if (hashes.length === 0 || hiddenNewest === null) return null;
+  const stime = Math.max(hiddenNewest + 1, now - timeRangeMs, dayStart(now));
+  const etime = (freshOldest ?? now) - 1;
+  if (etime - stime < MIN_BACKFILL_MS) return null;
+  return { stime, etime, objHashes: [...hashes] };
+}

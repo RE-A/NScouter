@@ -29,6 +29,7 @@ import {
   groupByResource,
   matchesRow,
   resourceOf,
+  rowKey,
   sortRows,
   stepCounts,
 } from './activeModel';
@@ -264,6 +265,7 @@ export const ActiveTab = memo(function ActiveTab({
           counts={counts}
           oldest={oldest}
           oldestServer={oldest === null ? '' : serverName(oldest.obj_hash)}
+          at={oldest !== null && (feed.stale.has(oldest.obj_hash) || feed.carriedRows.has(rowKey(oldest))) ? null : feed.at}
         />
       </section>
 
