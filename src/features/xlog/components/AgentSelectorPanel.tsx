@@ -13,7 +13,6 @@ import type { PanelKind } from '../hooks/xlogTabs';
 import { ObjectInspector, type InspectKind } from './ObjectInspector';
 import { ConfigSettingsDialog } from '../../config/ConfigSettingsDialog';
 import { isDatasourceObjectType, isJavaeeObjectType, learnFamiliesFromObjects } from '../types/counter';
-import type { DupSuspect } from '../hooks/dupNames';
 import { t } from '../../../i18n';
 import { getAgentColor } from '../utils/colorPalette';
 import { useViewOptions } from '../hooks/useViewOptions';
@@ -59,11 +58,6 @@ interface AgentSelectorPanelProps {
   /** 무엇으로 묶을지. 껐다 켜도 남는다 */
   groupBy: GroupBy;
   onGroupByChange: (by: GroupBy) => void;
-  /**
-   * 이름이 겹친 것으로 보이는 서버 — Task 여럿이 같은 obj_name 을 쓴다(`dupNames.ts`). 줄에 ⚠ 를 단다.
-   * 그 서버의 카운터·Active 는 그중 1대 몫이라, 목록에서부터 알아야 한다
-   */
-  dupNames?: ReadonlyMap<number, DupSuspect>;
   /** 판이 여럿일 때 이 트리가 고치는 판의 이름. 없으면 줄을 안 그린다 */
   editing?: string;
 }
@@ -83,7 +77,6 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   onAgentsLoaded,
   groupBy,
   onGroupByChange,
-  dupNames,
   editing,
 }: AgentSelectorPanelProps) {
   // 색 칸은 getAgentColor 를 그릴 때 읽는다. 서버 색의 기준이 바뀌면(서비스로 묶기 —
@@ -630,15 +623,6 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
                 text={name || `[${agent.obj_hash}]`}
                 className={state === 'excluded' ? 'text-fg-muted' : state === 'picked' ? 'font-medium text-fg' : 'text-fg'}
               />
-              {dupNames?.has(agent.obj_hash) && (
-                <span
-                  className="shrink-0 text-micro text-warn"
-                  title={dupTitle(dupNames.get(agent.obj_hash))}
-                  aria-label={t('이름이 겹친 서버')}
-                >
-                  ⚠
-                </span>
-              )}
               {/* 종류. **이름으로 추측한 게 아니라 콜렉터가 준 `objType` 이다.**
                   색은 Family(javaee · host · datasource)로 준다 — 처음 보는 종류가
                   와도 이름은 그대로 뜬다. 타입으로 묶었을 때는 묶음 머리와 같은 말이라 접는다. */}
@@ -837,9 +821,3 @@ function TailName({ text, className }: { text: string; className: string }) {
   );
 }
 
-/** ⚠ 풍선 도움말 — 무엇이 문제이고 어떻게 고치는가 */
-function dupTitle(d: DupSuspect | undefined): string {
-  const seen = d && d.addresses.length > 1 ? `\n${t('번갈아 보인 주소')}: ${d.addresses.join(', ')}` : '';
-  const by = d?.byAlert ? `\n${t('콜렉터도 MAYBE_OBJ_DUP 알림을 냈습니다')}` : '';
-  return `${t('Task 여러 개가 같은 이름을 쓰는 것 같습니다 — 카운터·Active·스레드는 그중 1대 몫만 보입니다. XLog 는 전부 옵니다. Task 마다 obj_name 을 다르게 하세요 (가이드: 같은 이름을 여러 인스턴스가 쓸 때)')}${seen}${by}`;
-}

@@ -2224,14 +2224,6 @@ export default function App({ windowLabel }: {
     },
     [agentMap],
   );
-  /** 화면에 띄운 판들이 보는 서버 중 이름이 겹친 것 — 띠를 띄울지 */
-  const dupInView = useMemo(
-    () =>
-      [...dupNames.keys()].filter(h =>
-        xlogTabs.tabs.some(tb => xlogTabs.panes.includes(tb.key) && tb.filter.objHashSet.has(h)),
-      ),
-    [dupNames, xlogTabs.tabs, xlogTabs.panes],
-  );
   const xlogTabLabels = useMemo(() => xlogTabLabelsOf(xlogTabs.tabs, pinTarget), [xlogTabs.tabs, pinTarget]);
   /**
    * 고른 서버가 없는 판에 띄울 말 — **크게 말하는 것은 지금 판 하나뿐이다.** 판마다 같은 말을 크게 띄우면
@@ -2449,7 +2441,6 @@ export default function App({ windowLabel }: {
               agentMap={agentMap}
               service={tab.selection.services.size === 1 && tab.selection.hashes.size === 0 ? [...tab.selection.services][0] : null}
               onOpenTask={openTaskPanel}
-              dupHashes={dupHashSet}
             />
           );
         default:
@@ -2862,7 +2853,6 @@ export default function App({ windowLabel }: {
             onAgentsLoaded={handleAgentsLoaded}
             groupBy={agentGroupBy}
             onGroupByChange={setAgentGroupBy}
-            dupNames={dupNames}
             {...(activeTab === 'xlog' && xlogTabs.panes.length > 1
               ? { editing: xlogTabLabels[xlogTabs.tabs.findIndex(tb => tb.key === xlogTabs.activeKey)] }
               : {})}
@@ -2919,21 +2909,6 @@ export default function App({ windowLabel }: {
               {dashboardHasXLog && (
                 <span className="text-fg-faint">— {t('XLog 조건(모드·구간·거름)은 XLog 판을 누르면 여기 나옵니다')}</span>
               )}
-            </div>
-          )}
-          {dupInView.length > 0 && (
-            // 이름이 겹친 서버를 보는 중 — 카운터·Active 는 그중 1대 몫이다. 화면이 조용히 틀린 값을 보이지 않게 말한다
-            <div
-              role="status"
-              className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1 text-micro text-warn"
-            >
-              <span aria-hidden>⚠</span>
-              <span className="min-w-0 truncate">
-                {t('이름이 겹친 서버')}: <b>{dupInView.map(h => shortName(agentMap.get(h) ?? `#${h}`)).join(', ')}</b>
-                {' — '}
-                {t('Task 여러 개가 같은 obj_name 을 써서 카운터·Active·스레드는 그중 1대 몫만 보입니다. XLog(점·목록)는 전부 옵니다')}
-              </span>
-              <span className="ml-auto shrink-0 text-fg-faint">{t('고치는 법: 사용자 가이드 «같은 이름을 여러 인스턴스가 쓸 때»')}</span>
             </div>
           )}
           {/* 분할 배치.

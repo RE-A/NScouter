@@ -105,8 +105,6 @@ interface ServicePanelProps {
   service: string | null;
   /** 이 Task 를 옆 판으로 열기 */
   onOpenTask: (objHash: number, kind: 'active' | 'xlog') => void;
-  /** 이름이 겹친 것으로 보이는 Task (E2) — 한 줄이 여러 Task 다 */
-  dupHashes?: ReadonlySet<number>;
 }
 
 export const ServicePanel = memo(function ServicePanel({
@@ -115,7 +113,6 @@ export const ServicePanel = memo(function ServicePanel({
   agentMap,
   service,
   onOpenTask,
-  dupHashes,
 }: ServicePanelProps) {
   const storeRef = useRef(emptyStore());
   const tasksRef = useRef(tasks);
@@ -187,11 +184,6 @@ export const ServicePanel = memo(function ServicePanel({
         <span className="text-micro text-fg-muted">
           Task <span className="font-mono tabular-nums text-fg">{tasks.size}</span>
         </span>
-        {dupHashes && [...tasks].some(h => dupHashes.has(h)) && (
-          <span className="text-micro text-warn">
-            {t('⚠ 이름이 겹친 Task 는 한 줄로 보입니다 — 위 서비스 합계는 XLog 로 세어 맞습니다')}
-          </span>
-        )}
         <span className="flex-1" />
         <span className="text-micro text-fg-faint">{t('최근 30초 · XLog 기준')}</span>
       </header>
@@ -259,7 +251,6 @@ export const ServicePanel = memo(function ServicePanel({
                   <td className="max-w-[16rem] truncate px-2 py-1">
                     <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: SERIES[i % SERIES.length] }} />
                     {labels.get(h) ?? full}
-                    {dupHashes?.has(h) && <span className="ml-1 text-warn">⚠</span>}
                   </td>
                   {COLS.map(c => (
                     <td
