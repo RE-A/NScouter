@@ -2858,6 +2858,7 @@ export default function App({ windowLabel }: {
             onOpenEach={groupSel.services.size + groupSel.hashes.size > 1 ? handleOpenEach : undefined}
             onSoloAgent={handleSoloAgent}
             hideScope={serverId ?? undefined}
+            pastMode={activeTab === 'xlog' && xlogMode === 'past'}
             onAgentsLoaded={handleAgentsLoaded}
             groupBy={agentGroupBy}
             onGroupByChange={setAgentGroupBy}

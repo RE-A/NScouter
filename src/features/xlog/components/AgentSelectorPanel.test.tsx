@@ -330,3 +330,50 @@ describe('AgentSelectorPanel — 서비스 묶기 규칙', () => {
     await waitFor(() => expect(screen.getByLabelText('order')).toBeTruthy());
   });
 });
+
+describe('AgentSelectorPanel — 내려간 서버 숨기기와 과거 조회', () => {
+  // 내려간 지 하루 된 서버 — 자동 숨김(기본 1시간)에 걸린다
+  const old = Date.now() - 24 * 3_600_000;
+  const list: AgentObject[] = [
+    { obj_hash: 1, obj_type: 'tomcat', obj_name: '/h/live-app', address: '', version: '', alive: true, wakeup: Date.now(), tags: [] },
+    { obj_hash: 2, obj_type: 'tomcat', obj_name: '/h/gone-app', address: '', version: '', alive: false, wakeup: old, tags: [] },
+  ];
+
+  async function drawWith(pastMode: boolean) {
+    vi.resetModules();
+    vi.doMock('../api/scouterApi', () => ({
+      getObjectList: () => Promise.resolve(list),
+      getConfig: () => new Promise(() => {}),
+    }));
+    const { AgentSelectorPanel: Panel } = await import('./AgentSelectorPanel');
+    render(
+      <Panel
+        isConnected
+        selectedHashes={new Set()}
+        onSelectionChange={() => {}}
+        groupBy="group"
+        onGroupByChange={() => {}}
+        hideScope="T"
+        pastMode={pastMode}
+      />,
+    );
+  }
+
+  afterEach(() => localStorage.clear());
+
+  it('실시간에서는 오래 내려간 서버를 숨기고 «숨김 1» 로 알린다', async () => {
+    await drawWith(false);
+    await screen.findByText('live-app');
+    expect(screen.getByText('숨김 1')).toBeTruthy();
+    expect(screen.getByText('1/1')).toBeTruthy();
+  });
+
+  it('과거 구간을 보는 중에는 숨기지 않는다 — 그 서버를 체크해야 그때 것을 본다', async () => {
+    await drawWith(true);
+    await screen.findByText('live-app');
+    expect(screen.queryByText('숨김 1')).toBeNull();
+    expect(screen.getByText('1/2')).toBeTruthy();
+    fireEvent.click(screen.getByText(/죽은 1개/));
+    expect(screen.getByText('gone-app')).toBeTruthy();
+  });
+});

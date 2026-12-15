@@ -50,6 +50,11 @@ interface AgentSelectorPanelProps {
    * 콜렉터에서 지우지 않는다 — 같은 콜렉터를 보는 다른 사람 화면은 그대로다(`hiddenInactive.ts`)
    */
   hideScope?: string;
+  /**
+   * 지금 판이 과거 구간을 보는가. 그러면 **아무것도 숨기지 않는다** — 그때 돌던 서버는 지금 내려가 있을 수 있고,
+   * 숨기면 트리에서 체크할 수가 없어 그 서버의 과거를 못 본다
+   */
+  pastMode?: boolean;
   onAgentsLoaded?: (agents: AgentObject[]) => void;
   /** 무엇으로 묶을지. 껐다 켜도 남는다 */
   groupBy: GroupBy;
@@ -74,6 +79,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   onOpenEach,
   onSoloAgent,
   hideScope,
+  pastMode = false,
   onAgentsLoaded,
   groupBy,
   onGroupByChange,
@@ -123,11 +129,11 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   }, [allAgents, hideScope]);
   /** 목록에 그릴 것 — 숨긴 것을 뺀다. 골라 둔 것은 안 숨긴다(과거 구간에서 고른 죽은 Task) */
   const agents = useMemo(() => {
-    if (!hideScope || showHidden) return allAgents;
+    if (!hideScope || showHidden || pastMode) return allAgents;
     const now = serverNow();
     return allAgents.filter(a => !isHidden(a, hidden, now, hideInactiveMin, selectedHashes));
-  }, [allAgents, hidden, hideInactiveMin, selectedHashes, showHidden, hideScope]);
-  const hiddenCount = showHidden ? 0 : allAgents.length - agents.length;
+  }, [allAgents, hidden, hideInactiveMin, selectedHashes, showHidden, hideScope, pastMode]);
+  const hiddenCount = allAgents.length - agents.length;
 
   useEffect(() => {
     if (!isConnected) { setAgents([]); return; }
@@ -342,7 +348,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
           {loading && <span className="ml-1 animate-pulse text-accent-bright">•</span>}
           {/* 죽은 것이 없으면 **그리지 않는다.** 누를 이유가 없는 버튼은 자리만 먹는다.
               콜렉터는 죽은 오브젝트를 스스로 안 지운다(F-60) — ECS 에서는 재배포마다 쌓인다. */}
-          {isConnected && hideScope && agents.length > aliveCount && (
+          {isConnected && hideScope && !pastMode && agents.length > aliveCount && (
             <button
               type="button"
               onClick={handleHideDead}
@@ -354,7 +360,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
             </button>
           )}
           {/* 숨긴 것이 있다고 말한다 — 말없이 빠지면 «서버가 사라졌다» 로 읽힌다. 누르면 잠시 다 보인다 */}
-          {isConnected && hideScope && (hiddenCount > 0 || showHidden) && (
+          {isConnected && hideScope && !pastMode && (hiddenCount > 0 || showHidden) && (
             <button
               type="button"
               onClick={() => setShowHidden(v => !v)}
