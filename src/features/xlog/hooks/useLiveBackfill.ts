@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { loadBackfill } from '../api/pastXLog';
 import { XLogDataStore } from '../store/XLogDataStore';
 import { xlogPackToSXLog } from '../types/xlog';
-import { planBackfill, type BackfillCoverage } from '../types/backfill';
+import { estimateBackfill, planBackfill, planGap, type BackfillCoverage, type BackfillJob } from '../types/backfill';
 import { yyyymmdd } from '../types/timeRange';
 import { serverNow } from '../utils/serverClock';
 
@@ -33,6 +33,8 @@ export interface UseLiveBackfillResult {
   loading: boolean;
   /** 이번에 채운 건수. 화면이 «뒤늦게 들어오는 중» 이라고 말할 근거다 */
   loaded: number;
+  /** 채울 구간의 대략 건수(`estimateBackfill`). 모르면 null — «1,000/약 13,000» 처럼 끝을 알려 준다 */
+  expected: number | null;
   /**
    * 너무 많아 다 못 채웠는가.
    *
@@ -62,9 +64,16 @@ export function useLiveBackfill(
    * 갈아탔을 때 «이미 채웠다» 로 보고 새 서버의 왼쪽 창을 안 채운다.
    */
   connectionEpoch: number | string = 0,
+  /**
+   * 판이 보이는가. 묶음 뒤쪽 탭은 안 받으므로, 다시 보이면 **숨은 동안의 구멍**을 받는다(`planGap`)
+   */
+  visible = true,
 ): UseLiveBackfillResult {
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(0);
+  const [expected, setExpected] = useState<number | null>(null);
+  const guess = (jobs: readonly BackfillJob[]) =>
+    setExpected(estimateBackfill(store.getAll().map(x => x.endTime), jobs, serverNow()));
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -112,6 +121,7 @@ export function useLiveBackfill(
       setError(null);
       setLoaded(0);
       setTruncated(false);
+      guess(plan.jobs);
 
       let total = 0;
       const run = async () => {
@@ -157,5 +167,61 @@ export function useLiveBackfill(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, hashKey, timeRangeMs, store, connectionEpoch]);
 
-  return { loading, loaded, truncated, error };
+  /** 숨기 직전 가진 가장 늦은 점. 보이는 동안은 null */
+  const hiddenNewestRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      hiddenNewestRef.current = null;
+      return;
+    }
+    if (!visible) {
+      hiddenNewestRef.current = store.timeBounds()?.[1] ?? null;
+      return;
+    }
+    const hiddenNewest = hiddenNewestRef.current;
+    hiddenNewestRef.current = null;
+    if (hiddenNewest === null || objHashes.length === 0) return;
+
+    const ac = new AbortController();
+    // 다시 보이면 스트림 것이 곧 온다 — 그걸 받은 뒤에 경계를 잡아야 겹치지 않는다(`BACKFILL_DELAY_MS`)
+    const timer = setTimeout(() => {
+      let freshOldest: number | null = null;
+      for (const x of store.getAll()) {
+        if (x.endTime > hiddenNewest && (freshOldest === null || x.endTime < freshOldest)) freshOldest = x.endTime;
+      }
+      const job = planGap({ now: serverNow(), timeRangeMs, hashes: objHashes, hiddenNewest, freshOldest });
+      if (!job) return;
+      setLoading(true);
+      setError(null);
+      setLoaded(0);
+      setTruncated(false);
+      guess([job]);
+      let total = 0;
+      loadBackfill(
+        { objHashes: job.objHashes, date: yyyymmdd(job.stime), stime: job.stime, etime: job.etime },
+        (rows, p) => {
+          if (ac.signal.aborted) return;
+          store.addHistory(rows.map(xlogPackToSXLog));
+          total += rows.length;
+          setLoaded(total);
+          if (p.truncated) setTruncated(true);
+        },
+        ac.signal,
+      )
+        .catch(e => {
+          if (!ac.signal.aborted) setError(String(e));
+        })
+        .finally(() => {
+          if (!ac.signal.aborted) setLoading(false);
+        });
+    }, BACKFILL_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+    // 보임이 바뀔 때만 — 대상·창이 바뀌는 것은 위 채우기가 맡는다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, enabled]);
+
+  return { loading, loaded, expected, truncated, error };
 }

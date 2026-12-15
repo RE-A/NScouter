@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  liveElapsed,
   advanceHolds,
   carryUnreached,
   CARRY_MS,
@@ -456,5 +457,15 @@ describe('행 단위 이어 보이기', () => {
     expect(next.rows.map(r => r.txid)).toEqual(['long']);
     expect(next.carriedRows.size).toBe(0);
     expect([...next.stale]).toEqual([1]);
+  });
+});
+
+describe('liveElapsed — 조회 사이에도 흐른다', () => {
+  it('받은 뒤 흐른 시간을 더한다', () => {
+    expect(liveElapsed(2_800, 1_000, 1_500)).toBe(3_300);
+  });
+  it('받은 시각을 모르면 그대로, 시계가 거꾸로면 더하지 않는다', () => {
+    expect(liveElapsed(2_800, null, 9_999)).toBe(2_800);
+    expect(liveElapsed(2_800, 1_000, 900)).toBe(2_800);
   });
 });

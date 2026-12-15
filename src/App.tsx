@@ -22,6 +22,7 @@ import { TopologyPanel } from './features/xlog/components/TopologyPanel';
 import { FiveMinCounterChart } from './features/xlog/components/FiveMinCounterChart';
 import { ServiceGroupPanel } from './features/xlog/components/ServiceGroupPanel';
 import { VisualizeTab } from './features/visualize/VisualizeTab';
+import { ServicePanel } from './features/service/ServicePanel';
 import { XLogSearchBar } from './features/xlog/components/XLogSearchBar';
 import { WideSearchDialog, type WideSearchValues } from './features/xlog/components/WideSearchDialog';
 import { SavedProfileDialog } from './features/xlog/components/SavedProfileDialog';
@@ -91,7 +92,6 @@ import {
   getObjectList,
   loadObjectHistory,
   saveObjectHistory,
-  removeInactiveObjects,
   getObjectTypeFamilies,
   getXLogDetail,
   startCounterStream,
@@ -121,6 +121,15 @@ import { passesFilter } from './features/xlog/engine/rectSelect';
 import { alertWatchMessage } from './features/xlog/utils/alertWatch';
 import { groupAlerts, quietAlerts, type AlertBurst, type AlertRow } from './features/xlog/utils/alertGroups';
 import { useAlertStream } from './features/xlog/hooks/useAlertStream';
+import {
+  EMPTY_DUP,
+  dupSuspects,
+  isDupAlert,
+  observeAddresses,
+  observeDupAlert,
+  type DupState,
+  type DupSuspect,
+} from './features/xlog/hooks/dupNames';
 import { MAX_DETAIL_TABS, useXLogDetailTabs } from './features/xlog/hooks/useXLogDetailTabs';
 import {
   activeTab as activeXLogTab,
@@ -321,6 +330,11 @@ const JAVAEE_CHARTS: CounterName[] = [
 /** 애플리케이션 구역 각주에 쓸 표시명 목록 */
 const JAVAEE_UNCOLLECTED_LABEL = JAVAEE_UNCOLLECTED_COUNTERS.map(c => counterMeta(c).disp).join(' · ');
 
+/** XLog 스트림을 듣는 판 — Active(흐름 다시 보기)·서비스 판·Visualize(KPI 를 XLog 로 셀 때)도 끝난 XLog 를 쓴다 */
+const XLOG_STREAM_KINDS: ReadonlySet<PanelKind> = new Set<PanelKind>(['xlog', 'active', 'service', 'visualize']);
+/** 카운터 스트림을 듣는 판 — 보이면 그 판의 서버를 스트림에 합친다 */
+const COUNTER_STREAM_KINDS: ReadonlySet<PanelKind> = new Set<PanelKind>(['counter', 'counterBoard', 'service', 'active', 'visualize']);
+
 const ALL_CHART_COUNTERS: CounterName[] = [
   ...JAVAEE_CHARTS,
   ...HOST_CHART_COUNTERS,
@@ -352,7 +366,7 @@ export default function App({ windowLabel }: {
   // **여기서 한 번은 불러야 한다.** 표시 설정(언어·글자 크기)은 이걸 처음 쓰는
   // 컴포넌트가 마운트될 때 config.json 을 읽는데, 그게 상세 패널이라
   // 앱을 켜고 아무것도 안 열면 저장해 둔 설정이 적용되지 않았다.
-  const { groupRule, autoRemoveInactiveMin, wideSearchMax, scanParallel } = useViewOptions();
+  const { groupRule, wideSearchMax, scanParallel } = useViewOptions();
   const [activeTab, setActiveTab] = useState<TabId>('xlog');
   const [isConnected, setIsConnected] = useState(false);
   const [serverId, setServerId] = useState('');
@@ -486,8 +500,12 @@ export default function App({ windowLabel }: {
     [],
   );
   /** 판을 하나 연다 — `+` 메뉴. XLog 는 지금 판을 복제하고, 나머지는 그 종류의 새 판(트리 따라감) */
-  const handleAddPanel = useCallback((kind: PanelKind, counter?: string) => {
-    setXLogTabs(s => (kind === 'xlog' ? addXLogTab(s) : addXLogPanel(s, kind, counter)));
+  const handleAddPanel = useCallback((kind: PanelKind, counter?: string, beside?: boolean) => {
+    setXLogTabs(s => {
+      const next = kind === 'xlog' ? addXLogTab(s) : addXLogPanel(s, kind, counter);
+      // 옆에 나란히 — 판이 처음 놓일 때만 쓰는 표시다(`openBeside`)
+      return next === s || !beside ? next : patchXLogTab(next, next.activeKey, () => ({ openBeside: true }));
+    });
     setSelectedXLogs([]);
   }, []);
   /**
@@ -498,6 +516,11 @@ export default function App({ windowLabel }: {
     setXLogTabs(s => openPinned(s, kind, target, counter));
     setSelectedXLogs([]);
   }, []);
+  /** 서비스 판의 Task 줄 — 그 Task 하나로 고정 판을 옆에 연다 */
+  const openTaskPanel = useCallback(
+    (objHash: number, kind: 'active' | 'xlog') => handleOpenPanel({ services: new Set(), hashes: new Set([objHash]) }, kind),
+    [handleOpenPanel],
+  );
   /** 판을 열고 나서 격자로 정렬하라는 신호 — 바뀔 때마다 XLogDock 이 한 번 정렬한다 */
   const [arrangeReq, setArrangeReq] = useState<{ n: number; keys?: readonly string[] }>({ n: 0 });
   /**
@@ -586,6 +609,37 @@ export default function App({ windowLabel }: {
    * 하지 않아서, 알림을 다 보고 나서도 숫자가 그대로 남았다. 보는 중에 새로 온 것도 읽은 셈이다.
    */
   const markAlertsRead = alertStream.markRead;
+  /**
+   * 이름이 겹친 것으로 보이는 서버 (`dupNames.ts`). 명단(10초)마다 주소를 들이고, 콜렉터의 `MAYBE_OBJ_DUP` 알림도 들인다.
+   * 상태는 ref 에 두고 화면에는 **결과(서버 → 근거)** 만 올린다 — 명단마다 다시 그릴 까닭이 없다
+   */
+  const dupRef = useRef<DupState>(EMPTY_DUP);
+  const [dupNames, setDupNames] = useState<ReadonlyMap<number, DupSuspect>>(() => new Map());
+  /** 서비스 판에 넘길 «이름이 겹친 것으로 보이는» 서버 */
+  const dupHashSet = useMemo<ReadonlySet<number>>(() => new Set(dupNames.keys()), [dupNames]);
+  const publishDup = useCallback(() => {
+    const next = dupSuspects(dupRef.current);
+    setDupNames(prev => {
+      const same =
+        prev.size === next.size &&
+        [...next].every(([h, d]) => prev.get(h)?.addresses.join() === d.addresses.join() && prev.get(h)?.byAlert === d.byAlert);
+      return same ? prev : next;
+    });
+  }, []);
+  /** 이미 들인 알림 — 같은 알림을 두 번 세지 않게 시각·글로 가른다 */
+  const dupAlertSeen = useRef(new Set<string>());
+  useEffect(() => {
+    let changed = false;
+    for (const a of alertStream.alerts) {
+      if (!isDupAlert(a.title)) continue;
+      const id = `${a.time}|${a.message}`;
+      if (dupAlertSeen.current.has(id)) continue;
+      dupAlertSeen.current.add(id);
+      dupRef.current = observeDupAlert(dupRef.current, a.message, objectsRef.current, Date.now());
+      changed = true;
+    }
+    if (changed) publishDup();
+  }, [alertStream.alerts, publishDup]);
   /**
    * 알림을 서비스 단위로 묶는다 (alertGroups.ts). **명단이 갱신될 때마다 다시 판정한다** —
    * 새 Task 가 옛 Task 보다 늦게 뜨는 배포에서는 처음엔 «없음» 이다가 1분 뒤 «교체» 가 된다.
@@ -980,6 +1034,9 @@ export default function App({ windowLabel }: {
   // AgentSelectorPanel 은 XLog 탭에서만 마운트되므로 그쪽에 의존하면
   // 다른 탭으로 접속했을 때 카운터가 영영 시작되지 않는다. 여기서 직접 조회한다.
   useEffect(() => {
+    // 다른 콜렉터의 주소 자국이 남으면 엉뚱한 서버가 «겹침» 으로 뜬다 — 접속마다 새로 센다
+    dupRef.current = EMPTY_DUP;
+    publishDup();
     if (!isConnected) { setCounterHashes({ javaee: [], host: [], datasource: [] }); return; }
     let cancelled = false;
     // **지난번 기록부터 들인다** (objectTimeline.ts). 첫 목록이 오기 전에 들여야 껐던 사이에
@@ -1019,6 +1076,9 @@ export default function App({ windowLabel }: {
         // **받은 그대로(fresh)를 적는다.** 잠시 남겨 둔 것(mergeObjects)은 지금 상태가 아니다.
         const now = Date.now();
         observeObjects(fresh, now);
+        // 주소가 왔다 갔다 하면 이름이 겹친 것이다 — 받은 그대로(fresh)를 본다
+        dupRef.current = observeAddresses(dupRef.current, fresh, now);
+        publishDup();
         // (메인 창만) 파일에 남긴다 — 두 창이 같은 파일을 덮으면 서로 지운다. 뗀 창은 읽기만 한다
         if (isMain && serverId && now - lastSaved >= 60_000) {
           lastSaved = now;
@@ -1521,34 +1581,6 @@ export default function App({ windowLabel }: {
     setGroupSel(prev => ({ services: hashes.size === 0 ? new Set() : prev.services, hashes }));
   }, []);
 
-  /**
-   * 비활성 정리. 지운 뒤에는 명단도 비워 **다음 갱신을 기다리지 않는다.**
-   *
-   * 이름은 안 비운다 — 지운 오브젝트가 남긴 XLog 는 화면에 그대로 있고,
-   * 그 이름을 잃으면 `#해시` 로 덮인다 (`agentNames.ts`).
-   */
-  const handleCleanupInactive = useCallback(async () => {
-    await removeInactiveObjects();
-    objectsRef.current = objectsRef.current.filter(a => a.alive);
-    setObjects(objectsRef.current);
-  }, []);
-
-  /**
-   * 자동 정리. **기본은 끕이다**(0) — 전역이라 남의 화면까지 바뀜다.
-   *
-   * 콜렉터가 죽은 오브젝트를 스스로 안 지우므로(F-60) ECS 처럼 Task 가 계속
-   * 갈리는 곳에서는 명단이 끝없이 는다. 그런 곣에서만 켜면 된다.
-   */
-  useEffect(() => {
-    // 정리는 메인 창 하나만 돌린다 — 창마다 돌리면 같은 정리를 여러 번 보낸다
-    if (!isConnected || !isMain || autoRemoveInactiveMin <= 0) return;
-    const timer = setInterval(
-      () => { void handleCleanupInactive().catch(() => {}); },
-      autoRemoveInactiveMin * 60_000,
-    );
-    return () => clearInterval(timer);
-  }, [isConnected, isMain, autoRemoveInactiveMin, handleCleanupInactive]);
-
   const handleToggleService = useCallback(
     (name: string) => setGroupSel(prev => toggleService(prev, name)),
     [],
@@ -2008,7 +2040,7 @@ export default function App({ windowLabel }: {
   // 실시간 XLog 판과 **Active 목록 판**(트래픽 차트가 이 스트림을 쓴다) — 다른 종류의 판은 이 스트림을 안 쓴다
   // 통계 화면에 있는 동안은 판이 내려가 있다 — 받아도 그릴 데가 없어 버린다. 돌아오면 판이 서며 지난 구간을 채운다
   const liveVisible = activeTab !== 'xlog' ? [] : xlogTabs.tabs.filter(
-    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && (kindOf(t) === 'xlog' || kindOf(t) === 'active'),
+    t => xlogTabs.panes.includes(t.key) && t.mode === 'live' && XLOG_STREAM_KINDS.has(kindOf(t)),
   );
   const streamKey = (() => {
     // 지금 판도 보이는 판이라 아래에 든다 — 지금 판이 카운터 판·과거 XLog 판이면 그 서버는 받지 않는다
@@ -2125,7 +2157,8 @@ export default function App({ windowLabel }: {
    */
   /** 보이는 카운터 판들이 그릴 서버 — 카운터 스트림에 합친다 */
   const counterPanelSig = xlogTabs.tabs
-    .filter(tb => (kindOf(tb) === 'counter' || kindOf(tb) === 'counterBoard') && xlogTabs.panes.includes(tb.key))
+    // Active 판(초당 처리)·Visualize 판(서버별 칸)도 이 스트림을 듣는다 — 빼면 지금 판이 아닐 때 그 판의 값이 멎는다
+    .filter(tb => COUNTER_STREAM_KINDS.has(kindOf(tb)) && xlogTabs.panes.includes(tb.key))
     .flatMap(tb => [...tb.filter.objHashSet])
     .sort((a, b) => a - b)
     .join(',');
@@ -2190,6 +2223,14 @@ export default function App({ windowLabel }: {
       return names.length === 1 ? names[0] : `${names[0]} ${t('외')} ${names.length - 1}`;
     },
     [agentMap],
+  );
+  /** 화면에 띄운 판들이 보는 서버 중 이름이 겹친 것 — 띠를 띄울지 */
+  const dupInView = useMemo(
+    () =>
+      [...dupNames.keys()].filter(h =>
+        xlogTabs.tabs.some(tb => xlogTabs.panes.includes(tb.key) && tb.filter.objHashSet.has(h)),
+      ),
+    [dupNames, xlogTabs.tabs, xlogTabs.panes],
   );
   const xlogTabLabels = useMemo(() => xlogTabLabelsOf(xlogTabs.tabs, pinTarget), [xlogTabs.tabs, pinTarget]);
   /**
@@ -2292,6 +2333,20 @@ export default function App({ windowLabel }: {
    * Counter·Active 탭의 컴포넌트를 그대로 쓰고, 묻기는 **보이는 판만** 한다(`enabled`).
    * 매 렌더 새로 심는 ref 라 판 컴포넌트를 다시 세우지 않고 최신 값을 읽는다.
    */
+  /**
+   * 판의 고르기를 **죽은 Task 까지** 푼 것 — 지난 구간·어제 곡선용(`resolvePastSelection`). 후보는 지금 목록과 이 앱이 본 기록.
+   * 내용이 같으면 같은 Set 을 돌려준다 — 판을 그릴 때마다 새 Set 이면 그걸 쓰는 곡선이 매번 다시 접힌다
+   */
+  const historicCacheRef = useRef(new Map<string, { key: string; set: ReadonlySet<number> }>());
+  const historicOf = (tab: XLogTab): ReadonlySet<number> => {
+    const candidates = mergeCandidates(objects, [...objectHistory().values()].map(asAgent));
+    const set = resolvePastSelection(tab.selection, candidates, groupRule);
+    const key = [...set].sort((a, b) => a - b).join(',');
+    const hit = historicCacheRef.current.get(tab.key);
+    if (hit && hit.key === key) return hit.set;
+    historicCacheRef.current.set(tab.key, { key, set });
+    return set;
+  };
   const renderOtherPanelRef = useRef<(tab: XLogTab, visible: boolean) => ReactNode>(() => null);
   renderOtherPanelRef.current = (tab: XLogTab, visible: boolean) => {
     const kind = kindOf(tab);
@@ -2366,6 +2421,8 @@ export default function App({ windowLabel }: {
               agentMap={agentMap}
               onDrill={drillToXLog}
               onDrillService={drillToService}
+              dupHashes={dupHashSet}
+              historic={historicOf(tab)}
             />
           );
         }
@@ -2382,6 +2439,17 @@ export default function App({ windowLabel }: {
               serviceOf={serviceOf}
               onOpenTxid={openSummaryTxid}
               onDrill={drillToXLog}
+            />
+          );
+        case 'service':
+          return (
+            <ServicePanel
+              enabled={on}
+              tasks={picked}
+              agentMap={agentMap}
+              service={tab.selection.services.size === 1 && tab.selection.hashes.size === 0 ? [...tab.selection.services][0] : null}
+              onOpenTask={openTaskPanel}
+              dupHashes={dupHashSet}
             />
           );
         default:
@@ -2518,6 +2586,9 @@ export default function App({ windowLabel }: {
 
   const isStreaming = isConnected;
   const hasDetail = detail.tabs.length > 0;
+  /** 상세를 옆에 붙일지 — null 이면 판 수로 정한다(여럿이면 겹쳐 띄움). 사용자가 단추로 고르면 그대로 */
+  const [detailSide, setDetailSide] = useState<boolean | null>(null);
+  const detailOverlay = xlogTabs.panes.length > 1 && detailSide !== true;
   const hasSelected = selectedXLogs.length > 0;
   /** `Ctrl+F` 를 눌렀는데 고른 트랜잭션이 없다 — 목록 머리에 안내를 몇 초 띄운다(`focus-search`) */
   const [searchNudge, setSearchNudge] = useState(0);
@@ -2580,7 +2651,10 @@ export default function App({ windowLabel }: {
                   >
                     {i > 0 && <span className="text-fg-faint">+</span>}
                     <span className={`size-1.5 rounded-full ${!c.connected ? 'bg-danger' : c.warning ? 'bg-warn' : 'bg-ok'}`} aria-hidden />
-                    <span className={!c.connected ? 'text-danger' : c.warning ? 'text-warn' : ''}>{c.name}</span>
+                    {/* 짧은 이름으로 — 로드밸런서 주소 둘이면 헤더를 다 먹었다. 그래도 길면 자르고, 전체는 마우스를 올리면 */}
+                    <span className={`max-w-[16rem] truncate ${!c.connected ? 'text-danger' : c.warning ? 'text-warn' : ''}`}>
+                      {c.label || c.name}
+                    </span>
                   </span>
                 ))
               ) : (
@@ -2783,10 +2857,15 @@ export default function App({ windowLabel }: {
             onOpenPanel={handleOpenPanel}
             onOpenEach={groupSel.services.size + groupSel.hashes.size > 1 ? handleOpenEach : undefined}
             onSoloAgent={handleSoloAgent}
-            onCleanup={handleCleanupInactive}
+            hideScope={serverId ?? undefined}
+            pastMode={activeTab === 'xlog' && xlogMode === 'past'}
             onAgentsLoaded={handleAgentsLoaded}
             groupBy={agentGroupBy}
             onGroupByChange={setAgentGroupBy}
+            dupNames={dupNames}
+            {...(activeTab === 'xlog' && xlogTabs.panes.length > 1
+              ? { editing: xlogTabLabels[xlogTabs.tabs.findIndex(tb => tb.key === xlogTabs.activeKey)] }
+              : {})}
           />
         </Pane>
 
@@ -2799,7 +2878,7 @@ export default function App({ windowLabel }: {
                 ? clampPane(
                     w + d,
                     PANE.servicesMin,
-                    sideRoom(wsSize.w, hasDetail ? detailW : 0, hasDetail ? 2 : 1),
+                    sideRoom(wsSize.w, hasDetail && !detailOverlay ? detailW : 0, hasDetail && !detailOverlay ? 2 : 1),
                   )
                 : w,
             )
@@ -2825,6 +2904,9 @@ export default function App({ windowLabel }: {
               onPastRangeChange={handlePastRangeChange}
               onWideSearch={() => setShowWideSearch(true)}
               onOpenFilters={() => setShowFilters(true)}
+              {...(xlogTabs.panes.length > 1
+                ? { editing: xlogTabLabels[xlogTabs.tabs.findIndex(tb => tb.key === xlogTabs.activeKey)] }
+                : {})}
             />
           ) : (
             // 툴바와 **같은 높이**로 둔다 — 판을 오갈 때 이 줄 높이가 바뀌어 아래 판들이 몇 px 씩 튀었다
@@ -2839,12 +2921,27 @@ export default function App({ windowLabel }: {
               )}
             </div>
           )}
+          {dupInView.length > 0 && (
+            // 이름이 겹친 서버를 보는 중 — 카운터·Active 는 그중 1대 몫이다. 화면이 조용히 틀린 값을 보이지 않게 말한다
+            <div
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1 text-micro text-warn"
+            >
+              <span aria-hidden>⚠</span>
+              <span className="min-w-0 truncate">
+                {t('이름이 겹친 서버')}: <b>{dupInView.map(h => shortName(agentMap.get(h) ?? `#${h}`)).join(', ')}</b>
+                {' — '}
+                {t('Task 여러 개가 같은 obj_name 을 써서 카운터·Active·스레드는 그중 1대 몫만 보입니다. XLog(점·목록)는 전부 옵니다')}
+              </span>
+              <span className="ml-auto shrink-0 text-fg-faint">{t('고치는 법: 사용자 가이드 «같은 이름을 여러 인스턴스가 쓸 때»')}</span>
+            </div>
+          )}
           {/* 분할 배치.
               이전에는 워크스페이스를 재서 패널을 절대 좌표로 놓았다. 측정값이 실제
               가용 공간과 어긋나면 패널 아래가 창 밖으로 나가 **하단 목록이 잘렸다.**
               flex 로 두면 넘칠 수가 없고, 경계를 끌어 크기를 바꿀 수 있다.
               wsSize 는 이제 배치가 아니라 **끌기 한계 계산에만** 쓴다. */}
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {/* 제목 줄은 없다 — 탭 줄이 이 판의 머리다(«XLOG» 가 탭 줄 바로 밑에 한 줄 더 있었다) */}
               <Pane className="min-h-0 flex-1">
@@ -2997,7 +3094,9 @@ export default function App({ windowLabel }: {
             </div>
 
             {hasDetail && (
-              <>
+              // **판이 여럿이면 상세를 판 위에 겹쳐 띄운다** — 옆에 붙이면 판마다 폭이 줄어 두 판이 370px 씩으로 눌렸다(검토 U2).
+              // 머리의 단추로 «옆에 붙이기» 로 바꾼다
+              <div className={detailOverlay ? 'absolute inset-y-0 right-0 z-30 flex shadow-[-8px_0_24px_rgba(0,0,0,0.25)]' : 'contents'}>
                 <Divider
                   orientation="vertical"
                   label={t('상세 패널 너비')}
@@ -3009,7 +3108,23 @@ export default function App({ windowLabel }: {
                     )
                   }
                 />
-                <Pane title="XLog Detail" className="shrink-0" style={{ width: detailW }}>
+                <Pane
+                  title="XLog Detail"
+                  className="shrink-0"
+                  style={{ width: detailW }}
+                  aside={
+                    xlogTabs.panes.length > 1 ? (
+                      <button
+                        type="button"
+                        className="rounded px-1 text-micro text-fg-muted hover:text-fg"
+                        onClick={() => setDetailSide(detailOverlay)}
+                        title={detailOverlay ? t('상세를 판 옆에 붙입니다 — 판들이 그만큼 좁아집니다') : t('상세를 판 위에 겹쳐 띄웁니다 — 판 폭은 그대로')}
+                      >
+                        {detailOverlay ? t('옆에 붙이기') : t('겹쳐 띄우기')}
+                      </button>
+                    ) : undefined
+                  }
+                >
                   {/* 탭이 하나뿐이면 머리를 두지 않는다 — 고를 것이 없는 탭 줄은 자리만 먹는다 */}
                   {detail.tabs.length > 1 && (
                     <DetailTabBar
@@ -3032,7 +3147,7 @@ export default function App({ windowLabel }: {
                     fromFile={detail.activeKey?.startsWith('file:') ?? false}
                   />
                 </Pane>
-              </>
+              </div>
             )}
           </div>
         </div>

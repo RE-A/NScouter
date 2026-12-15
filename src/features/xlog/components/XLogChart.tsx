@@ -204,6 +204,7 @@ export const XLogChart = memo(function XLogChart({
     connected && !isPast,
     // 다시 받기(F5)도 «처음부터 채운다» 다 — 비운 저장소를 창 끝까지 다시 메운다
     `${connectionEpoch}:${refreshSignal}`,
+    active,
   );
 
   // **처음 마운트될 때는 다시 받지 않는다.** 이미 위에서 받고 있다.
@@ -532,7 +533,12 @@ export const XLogChart = memo(function XLogChart({
           <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded border border-line-strong bg-overlay px-3 py-1 text-micro text-fg-muted shadow-lg">
             {t('과거 구간 채우는 중…')} <span className="tnum font-mono text-fg">
               {backfill.loaded.toLocaleString()}
-            </span>{t('건')}
+            </span>
+            {/* 끝을 알려 준다 — 숫자만 오르면 언제 다 차는지 모른다(검토 U6). 짐작이라 «약» 이다 */}
+            {backfill.expected !== null && backfill.expected > backfill.loaded && (
+              <span className="tnum font-mono"> / {t('약')} {backfill.expected.toLocaleString()}</span>
+            )}
+            {t('건')}
           </div>
         )}
 

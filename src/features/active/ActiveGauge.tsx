@@ -10,7 +10,8 @@
 
 import { memo } from 'react';
 import type { ActiveService } from '../xlog/types/object';
-import { formatElapsed, type SpeedStep, type StepCounts } from './activeModel';
+import { formatElapsed, liveElapsed, type SpeedStep, type StepCounts } from './activeModel';
+import { useTick } from './useTick';
 import { t } from '../../i18n';
 
 /** 단계별 색·이름. `ActiveServicePanel` 의 STEP 과 같은 값이다 */
@@ -26,20 +27,35 @@ interface ActiveGaugeProps {
   oldest: ActiveService | null;
   /** 그 행이 어느 서버 것인가 */
   oldestServer: string;
+  /** 그 값을 받은 시각(PC 시계). 주면 다음 조회까지 «가장 오래된 것» 이 흘러간다 */
+  at?: number | null;
 }
 
 export const ActiveGauge = memo(function ActiveGauge({
   counts,
   oldest,
   oldestServer,
+  at = null,
 }: ActiveGaugeProps) {
   const { total } = counts;
+  // 0.2초마다 — 소수 한 자리(2.8초)가 매끄럽게 오른다
+  const now = useTick(200, oldest !== null && at !== null);
+  const oldestMs = liveElapsed(counts.maxElapsed, oldest === null ? null : at, now);
   const worst: SpeedStep | 0 = counts.step3 > 0 ? 3 : counts.step2 > 0 ? 2 : total > 0 ? 1 : 0;
 
   return (
     <div className="flex items-stretch gap-3">
       {/* 건수 — 이 화면에서 가장 큰 글자 하나. 둘이면 어디를 봐야 할지 모른다 */}
-      <div className="flex min-w-[112px] flex-col justify-center rounded border border-line bg-raised px-4 py-3">
+      <div className="relative flex min-w-[112px] flex-col justify-center rounded border border-line bg-raised px-4 py-3">
+        {/* **3초 이상이 있으면 테두리가 숨 쉰다** — 숫자가 같아도 «지금 막혀 있다» 가 눈 끝에 걸린다(검토 A3).
+            글자는 깜빡이지 않게 테두리만, 움직임을 줄인 환경에서는 멈춘다 */}
+        {counts.step3 > 0 && (
+          <span
+            aria-hidden
+            data-testid="stuck-pulse"
+            className="pointer-events-none absolute -inset-px rounded border-2 border-danger motion-safe:animate-pulse"
+          />
+        )}
         <span
           className={`font-mono text-[32px] leading-none tabular-nums ${
             worst === 0 ? 'text-fg-faint' : STEP[worst].text
@@ -98,10 +114,10 @@ export const ActiveGauge = memo(function ActiveGauge({
           <>
             <span
               className={`mt-0.5 font-mono text-title tabular-nums ${
-                STEP[counts.maxElapsed >= 3_000 ? 3 : counts.maxElapsed >= 1_000 ? 2 : 1].text
+                STEP[oldestMs >= 3_000 ? 3 : oldestMs >= 1_000 ? 2 : 1].text
               }`}
             >
-              {formatElapsed(counts.maxElapsed)}
+              {formatElapsed(oldestMs)}
             </span>
             <span className="truncate text-micro text-fg-muted" title={oldest.service}>
               {oldest.service}

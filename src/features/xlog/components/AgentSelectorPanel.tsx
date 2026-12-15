@@ -13,11 +13,14 @@ import type { PanelKind } from '../hooks/xlogTabs';
 import { ObjectInspector, type InspectKind } from './ObjectInspector';
 import { ConfigSettingsDialog } from '../../config/ConfigSettingsDialog';
 import { isDatasourceObjectType, isJavaeeObjectType, learnFamiliesFromObjects } from '../types/counter';
+import type { DupSuspect } from '../hooks/dupNames';
 import { t } from '../../../i18n';
 import { getAgentColor } from '../utils/colorPalette';
 import { useViewOptions } from '../hooks/useViewOptions';
 import { useThemeEpoch } from '../../../styles/useThemeEpoch';
 import { Button } from '../../../components/Button';
+import { hideDead, isHidden, loadHidden, pruneHidden, saveHidden, type HiddenMap } from './hiddenInactive';
+import { serverNow } from '../utils/serverClock';
 
 interface AgentSelectorPanelProps {
   isConnected: boolean;
@@ -42,12 +45,27 @@ interface AgentSelectorPanelProps {
   onOpenEach?: () => void;
   /** 에이전트를 두 번 눌렀다 — 그것만 보기(원본의 더블클릭). 다시 두 번 누르면 되돌린다 */
   onSoloAgent?: (agent: AgentObject) => void;
-  /** 비활성 오브젝트를 콜렉터에서 지운다. 없으면 버튼을 안 그린다 */
-  onCleanup?: () => Promise<void>;
+  /**
+   * 죽은 서버를 **이 PC 화면에서만** 숨길 때 무엇별로 기억하나(콜렉터 server_id). 없으면 숨기기 버튼을 안 그린다.
+   * 콜렉터에서 지우지 않는다 — 같은 콜렉터를 보는 다른 사람 화면은 그대로다(`hiddenInactive.ts`)
+   */
+  hideScope?: string;
+  /**
+   * 지금 판이 과거 구간을 보는가. 그러면 **아무것도 숨기지 않는다** — 그때 돌던 서버는 지금 내려가 있을 수 있고,
+   * 숨기면 트리에서 체크할 수가 없어 그 서버의 과거를 못 본다
+   */
+  pastMode?: boolean;
   onAgentsLoaded?: (agents: AgentObject[]) => void;
   /** 무엇으로 묶을지. 껐다 켜도 남는다 */
   groupBy: GroupBy;
   onGroupByChange: (by: GroupBy) => void;
+  /**
+   * 이름이 겹친 것으로 보이는 서버 — Task 여럿이 같은 obj_name 을 쓴다(`dupNames.ts`). 줄에 ⚠ 를 단다.
+   * 그 서버의 카운터·Active 는 그중 1대 몫이라, 목록에서부터 알아야 한다
+   */
+  dupNames?: ReadonlyMap<number, DupSuspect>;
+  /** 판이 여럿일 때 이 트리가 고치는 판의 이름. 없으면 줄을 안 그린다 */
+  editing?: string;
 }
 
 export const AgentSelectorPanel = memo(function AgentSelectorPanel({
@@ -60,15 +78,19 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   onOpenPanel,
   onOpenEach,
   onSoloAgent,
-  onCleanup,
+  hideScope,
+  pastMode = false,
   onAgentsLoaded,
   groupBy,
   onGroupByChange,
+  dupNames,
+  editing,
 }: AgentSelectorPanelProps) {
   // 색 칸은 getAgentColor 를 그릴 때 읽는다. 서버 색의 기준이 바뀌면(서비스로 묶기 —
   // App 의 setAgentColorKey) 다시 그려야 칸이 XLog 점과 같은 색이 된다.
   useThemeEpoch();
-  const [agents, setAgents] = useState<AgentObject[]>([]);
+  /** 콜렉터가 준 그대로. 목록에 그리는 것은 숨긴 것을 뺀 `agents` 다 */
+  const [allAgents, setAgents] = useState<AgentObject[]>([]);
   const [loading, setLoading] = useState(false);
   /** 목록 안 검색어 */
   const [query, setQuery] = useState('');
@@ -89,8 +111,29 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
    * 둘을 묶으면 datasource 를 목록에서 잠깐 치우려다 차트가 비어 버린다.
    */
   const [pickedTypes, setPickedTypes] = useState<ReadonlySet<string>>(new Set());
-  /** 정리 직후처럼 **지금 당장** 다시 읽어야 할 때 올린다 */
-  const [reloadTick, setReloadTick] = useState(0);
+  const { hideInactiveMin } = useViewOptions();
+  /** 손으로 숨긴 것 — 콜렉터마다 따로 남는다 */
+  const [hidden, setHidden] = useState<HiddenMap>(() => (hideScope ? loadHidden(hideScope) : new Map()));
+  const [showHidden, setShowHidden] = useState(false);
+  useEffect(() => {
+    setHidden(hideScope ? loadHidden(hideScope) : new Map());
+  }, [hideScope]);
+  // 목록에서 사라졌거나 다시 산 것은 잊는다. **빈 목록으로는 안 한다** — 끊긴 사이에 다 잊으면 다시 붙을 때 쏟아진다
+  useEffect(() => {
+    if (!hideScope || allAgents.length === 0) return;
+    setHidden(prev => {
+      const next = pruneHidden(prev, allAgents);
+      if (next !== prev) saveHidden(hideScope, next);
+      return next;
+    });
+  }, [allAgents, hideScope]);
+  /** 목록에 그릴 것 — 숨긴 것을 뺀다. 골라 둔 것은 안 숨긴다(과거 구간에서 고른 죽은 Task) */
+  const agents = useMemo(() => {
+    if (!hideScope || showHidden || pastMode) return allAgents;
+    const now = serverNow();
+    return allAgents.filter(a => !isHidden(a, hidden, now, hideInactiveMin, selectedHashes));
+  }, [allAgents, hidden, hideInactiveMin, selectedHashes, showHidden, hideScope, pastMode]);
+  const hiddenCount = allAgents.length - agents.length;
 
   useEffect(() => {
     if (!isConnected) { setAgents([]); return; }
@@ -113,7 +156,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
     load();
     const timer = setInterval(load, 10_000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [isConnected, onAgentsLoaded, reloadTick]);
+  }, [isConnected, onAgentsLoaded]);
 
   const handleToggle = useCallback((hash: number) => {
     // 서비스 묶기를 쓰는 중이면 «그룹을 풀고 낱개로» 까지 다뤄야 한다(`pickTask`).
@@ -138,18 +181,16 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
   const aliveCount = agents.filter(a => a.alive).length;
   /** 겹치는 짧은 이름은 부모를 붙여 가른다 (displayNames). 묶음과 무관하게 전체에서 본다 */
   const labels = useMemo(() => displayNames(agents), [agents]);
-  const [cleaning, setCleaning] = useState(false);
-  /** 정리한 뒤에는 **기다리지 않고** 다시 읽는다 — 10초 뒤에 줄어들면 안 눈 것으로 읽힌다 */
-  const handleCleanup = useCallback(async () => {
-    if (!onCleanup) return;
-    setCleaning(true);
-    try {
-      await onCleanup();
-      setReloadTick(n => n + 1);
-    } finally {
-      setCleaning(false);
-    }
-  }, [onCleanup]);
+  /** 지금 죽어 있는 것을 이 PC 화면에서 숨긴다 — 콜렉터에는 아무것도 안 보낸다 */
+  const handleHideDead = useCallback(() => {
+    if (!hideScope) return;
+    setShowHidden(false);
+    setHidden(prev => {
+      const next = hideDead(prev, agents);
+      saveHidden(hideScope, next);
+      return next;
+    });
+  }, [agents, hideScope]);
 
   /**
    * 종류가 둘 이상일 때만 종류를 말한다.
@@ -282,7 +323,17 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
       {/* 헤더
           "SERVICES" 레이블은 패널 타이틀바와 글자까지 같은 중복이었다.
           그 자리에 실제로 모르는 값 — 살아 있는 개수 — 를 놓는다. */}
-      <div className="flex shrink-0 items-center justify-between border-b border-line px-2.5 py-1.5">
+      {/* **좁으면 두 줄로 접는다** — 한 줄에 우겨 넣으면 오른쪽 `n대 선택 ✕` 가 잘려, 몇 대를 골랐는지와 푸는 단추를 함께 잃었다(검토 U4) */}
+      {editing && (
+        // 판이 여럿이면 이 트리가 **어느 판**을 고치는지 적는다 — 위 툴바의 «고치는 판» 과 같은 말(검토 U3)
+        <div
+          className="flex shrink-0 items-center gap-1 truncate border-b border-line bg-accent/5 px-2.5 py-1 text-micro text-fg-dim"
+          title={t('왼쪽 트리는 지금 판의 고르기를 보여 주고 고칩니다. 다른 판을 고치려면 그 판을 누르세요')}
+        >
+          {t('고치는 판')} <span className="truncate font-semibold text-accent-bright">{editing}</span>
+        </div>
+      )}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-1 border-b border-line px-2.5 py-1.5">
         <span className="text-micro text-fg-dim">
           {isConnected ? (
             <>
@@ -297,16 +348,29 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
           {loading && <span className="ml-1 animate-pulse text-accent-bright">•</span>}
           {/* 죽은 것이 없으면 **그리지 않는다.** 누를 이유가 없는 버튼은 자리만 먹는다.
               콜렉터는 죽은 오브젝트를 스스로 안 지운다(F-60) — ECS 에서는 재배포마다 쌓인다. */}
-          {isConnected && onCleanup && agents.length > aliveCount && (
+          {isConnected && hideScope && !pastMode && agents.length > aliveCount && (
             <button
               type="button"
-              onClick={handleCleanup}
-              disabled={cleaning}
-              title={t('콜렉터에서 내려간 서버를 지웁니다. **같은 콜렉터를 보는 다른 사람 화면에서도** 사라집니다')}
+              onClick={handleHideDead}
+              title={t('내려간 서버를 이 PC 화면에서만 숨깁니다. 콜렉터와 다른 사람 화면은 그대로이고, 같은 이름으로 다시 뜨면 다시 보입니다')}
               className="btn-ghost ml-2 px-1.5 py-0 text-micro"
             >
               {/* 머리글이 한 줄에 들도록 짧게 — 무엇을 하는지는 풍선 도움말이 말한다 */}
-              {cleaning ? t('정리 중…') : `${t('정리')} ${agents.length - aliveCount}`}
+              {`${t('숨기기')} ${agents.length - aliveCount}`}
+            </button>
+          )}
+          {/* 숨긴 것이 있다고 말한다 — 말없이 빠지면 «서버가 사라졌다» 로 읽힌다. 누르면 잠시 다 보인다 */}
+          {isConnected && hideScope && !pastMode && (hiddenCount > 0 || showHidden) && (
+            <button
+              type="button"
+              onClick={() => setShowHidden(v => !v)}
+              aria-pressed={showHidden}
+              title={showHidden
+                ? t('숨긴 서버를 다시 숨깁니다')
+                : t('내려간 지 오래됐거나 숨기기로 숨긴 서버입니다. 누르면 잠시 함께 보입니다')}
+              className="btn-ghost ml-1 px-1.5 py-0 text-micro text-fg-faint"
+            >
+              {showHidden ? t('숨긴 것 접기') : `${t('숨김')} ${hiddenCount}`}
             </button>
           )}
         </span>
@@ -458,7 +522,7 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
                         const types = [...new Set(group.agents.map(a => a.obj_type))];
                         setGroupMenu({
                           items: [
-                            ...panelMenuItems((k, c) => onOpenPanel(target, k, c), types.length === 1 ? types[0] : null),
+                            ...panelMenuItems((k, c) => onOpenPanel(target, k, c), types.length === 1 ? types[0] : null, isService),
                             ...eachItem,
                           ],
                           x: e.clientX,
@@ -566,6 +630,15 @@ export const AgentSelectorPanel = memo(function AgentSelectorPanel({
                 text={name || `[${agent.obj_hash}]`}
                 className={state === 'excluded' ? 'text-fg-muted' : state === 'picked' ? 'font-medium text-fg' : 'text-fg'}
               />
+              {dupNames?.has(agent.obj_hash) && (
+                <span
+                  className="shrink-0 text-micro text-warn"
+                  title={dupTitle(dupNames.get(agent.obj_hash))}
+                  aria-label={t('이름이 겹친 서버')}
+                >
+                  ⚠
+                </span>
+              )}
               {/* 종류. **이름으로 추측한 게 아니라 콜렉터가 준 `objType` 이다.**
                   색은 Family(javaee · host · datasource)로 준다 — 처음 보는 종류가
                   와도 이름은 그대로 뜬다. 타입으로 묶었을 때는 묶음 머리와 같은 말이라 접는다. */}
@@ -762,4 +835,11 @@ function TailName({ text, className }: { text: string; className: string }) {
       <span aria-hidden className="shrink-0">{text.slice(-NAME_TAIL)}</span>
     </span>
   );
+}
+
+/** ⚠ 풍선 도움말 — 무엇이 문제이고 어떻게 고치는가 */
+function dupTitle(d: DupSuspect | undefined): string {
+  const seen = d && d.addresses.length > 1 ? `\n${t('번갈아 보인 주소')}: ${d.addresses.join(', ')}` : '';
+  const by = d?.byAlert ? `\n${t('콜렉터도 MAYBE_OBJ_DUP 알림을 냈습니다')}` : '';
+  return `${t('Task 여러 개가 같은 이름을 쓰는 것 같습니다 — 카운터·Active·스레드는 그중 1대 몫만 보입니다. XLog 는 전부 옵니다. Task 마다 obj_name 을 다르게 하세요 (가이드: 같은 이름을 여러 인스턴스가 쓸 때)')}${seen}${by}`;
 }

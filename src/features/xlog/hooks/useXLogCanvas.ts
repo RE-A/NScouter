@@ -217,6 +217,7 @@ export function useXLogCanvas(
   }, [store, filter, selection, connected, timeWindow, config.timeRangeMs, active]);
 
   const clearSelection = useCallback(() => {
+    rendererRef.current?.anchorSelection(null);
     setSelection(null);
     setSelectedXLogs([]);
     store.clearDirty(); // force re-render
@@ -250,6 +251,7 @@ export function useXLogCanvas(
       dragging = true;
       startX = x;
       startY = y;
+      rendererRef.current?.anchorSelection(null);
       setSelection({ x1: x, y1: y, x2: x, y2: y });
     }
 
@@ -289,6 +291,8 @@ export function useXLogCanvas(
       if (isDrag) {
         // 거르지 않은 채 넘긴다 — 필터가 바뀌면 목록 쪽에서 다시 거른다.
         setSelectedXLogs(renderer.querySelectionUnfiltered(sel, data));
+        // 이제부터 사각형은 고른 점들과 함께 움직인다
+        renderer.anchorSelection(sel);
         return;
       }
 

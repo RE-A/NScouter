@@ -17,8 +17,9 @@ export type OpenPanel = (kind: PanelKind, counter?: string) => void;
 /**
  * 판 열기 항목들.
  * @param objType 대상의 종류(에이전트 하나면 그 종류). 모르면(여러 종류 묶음) null — 둘 다 보인다
+ * @param service 서비스 마디인가 — 맨 위에 «서비스 판» 을 단다(Task 여럿을 한 화면에)
  */
-export function panelMenuItems(open: OpenPanel, objType: string | null): MenuItem[] {
+export function panelMenuItems(open: OpenPanel, objType: string | null, service = false): MenuItem[] {
   const javaee = objType === null || isJavaeeObjectType(objType);
   const host = objType === null || isHostObjectType(objType);
   // 카운터 묶음의 첫 항목 위에 가름선 — 판(XLog · EQ …)과 카운터를 나눈다
@@ -28,6 +29,7 @@ export function panelMenuItems(open: OpenPanel, objType: string | null): MenuIte
     ...(i === 0 ? { divider: true } : {}),
   });
   return [
+    ...(javaee && service ? [{ label: `${t('서비스 판')} ${t('열기')}`, onSelect: () => open('service') }] : []),
     ...(javaee
       ? [
           { label: `XLog ${t('열기')}`, onSelect: () => open('xlog') },

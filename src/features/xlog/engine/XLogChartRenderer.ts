@@ -92,6 +92,8 @@ export class XLogChartRenderer {
   }
 
   updateConfig(config: XLogChartConfig): void {
+    // 세로축이 바뀌면 붙든 값의 뜻이 달라진다 — 놓고 받은 픽셀 사각형으로 돌아간다
+    if (config.yAxisMode !== this.config.yAxisMode) this.anchored = null;
     this.config = config;
   }
 
@@ -145,11 +147,37 @@ export class XLogChartRenderer {
     // 그렇다고 덮으면 «어느 서버인가»(점 색)를 잃는다 — 가산 합성으로 밝기만 더한다.
     if (this.config.showDensity) this.drawDensity();
     this.drawBorder();
-    this.drawMetadata(visible, selection, status);
+    // 다 고른 사각형은 **데이터 자리로** 다시 놓는다 — 실시간 창이 흐르면 점은 왼쪽으로 가는데 사각형만 제자리에 남아,
+    // 고른 점들과 사각형이 어긋나 보였다(검토 U5). 끄는 중인 사각형은 손 아래 그대로다
+    const shown = this.anchored ? this.rectOfAnchor(this.anchored, mapper) : selection;
+    this.drawMetadata(visible, shown, status);
 
-    if (selection) {
-      this.drawSelectionRect(selection);
+    if (shown) {
+      this.drawSelectionRect(shown);
     }
+  }
+
+  /** 다 고른 사각형의 데이터 자리(시각·값). 없으면 받은 픽셀 사각형을 그대로 그린다 */
+  private anchored: { t1: number; v1: number; t2: number; v2: number } | null = null;
+
+  /**
+   * 고른 사각형을 **지금 그린 좌표계**로 데이터 자리에 붙든다. null 이면 놓는다(새로 끌기 시작·고르기 풀기).
+   * 그린 적이 없으면 붙들 좌표계가 없어 놓는다
+   */
+  anchorSelection(sel: SelectionRect | null): void {
+    if (!sel || !this.lastMapper) {
+      this.anchored = null;
+      return;
+    }
+    const a = this.lastMapper.pixelToData(sel.x1, sel.y1);
+    const b = this.lastMapper.pixelToData(sel.x2, sel.y2);
+    this.anchored = { t1: a.time, v1: a.value, t2: b.time, v2: b.value };
+  }
+
+  private rectOfAnchor(an: { t1: number; v1: number; t2: number; v2: number }, mapper: CoordinateMapper): SelectionRect {
+    const a = mapper.dataToPixel(an.t1, an.v1);
+    const b = mapper.dataToPixel(an.t2, an.v2);
+    return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
   }
 
   /** 1단계: 배경 */

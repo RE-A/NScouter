@@ -48,3 +48,17 @@
   min-width: 64px;
   overflow: hidden;
 }
+
+/* 판이 둘 이상 보이면 지금 판을 **테두리로 두른다.** 머리 강조만으로는 판 여럿 사이에서 «툴바·트리가 지금 어느 판을
+   고치는가» 가 잘 안 보여, 다른 판을 고치고 «판마다 다르게 안 된다» 로 읽혔다. 판이 하나면 두를 까닭이 없다 */
+.dockview-theme-ns .dv-groupview {
+  position: relative;
+}
+.dockview-theme-ns:has(.dv-groupview:not(.dv-active-group)) .dv-groupview.dv-active-group::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}

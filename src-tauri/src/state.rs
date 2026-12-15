@@ -149,7 +149,8 @@ impl AppState {
 
     /// 이름으로 콜렉터를 찾는다
     pub fn link_named(&self, name: &str) -> Option<Arc<CollectorLink>> {
-        self.links().into_iter().find(|l| l.name == name)
+        // 짧은 이름으로 붙인 표지(`tagged_name`)와, 예전에 원래 이름으로 붙여 저장된 것을 둘 다 받는다
+        self.links().into_iter().find(|l| l.name == name || l.label == name)
     }
 
     /// 화면용 해시 → (그 콜렉터, 원래 해시). 모르는 해시는 주 콜렉터의 것으로 본다 —

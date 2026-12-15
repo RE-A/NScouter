@@ -11,6 +11,7 @@ import { holdX } from './flowModel';
 import { rowKey } from './activeModel';
 import type { ActiveService } from '../xlog/types/object';
 
+const NONE: ReadonlySet<number> = new Set();
 let ctx: FakeCanvasContext;
 const realGetContext = HTMLCanvasElement.prototype.getContext;
 
@@ -37,11 +38,11 @@ function draw(live: ActiveService[], tps: number | null = null) {
   ctx = new FakeCanvasContext();
   const onPickLive = vi.fn();
   const view = render(
-    <FlowChart live={live} polledAt={Date.now()} tps={tps} onPickLive={onPickLive} />,
+    <FlowChart live={live} polledAt={Date.now()} tps={tps} onPickLive={onPickLive} picked={NONE} />,
   );
   const rerender = (next: ActiveService[]) =>
     view.rerender(
-      <FlowChart live={next} polledAt={Date.now()} tps={tps} onPickLive={onPickLive} />,
+      <FlowChart live={next} polledAt={Date.now()} tps={tps} onPickLive={onPickLive} picked={NONE} />,
     );
   return { onPickLive, rerender };
 }
@@ -88,7 +89,7 @@ describe('흐르는 트래픽', () => {
 
   it('아직 한 번도 조회하지 않았으면 점이 없다', async () => {
     ctx = new FakeCanvasContext();
-    render(<FlowChart live={[row(1, 1_000)]} polledAt={null} tps={null} onPickLive={vi.fn()} />);
+    render(<FlowChart live={[row(1, 1_000)]} polledAt={null} tps={null} onPickLive={vi.fn()} picked={NONE} />);
     // 눈금은 그리되 점은 그리지 않는다 — 얼마나 자랐는지 모르는 것을 지어내지 않는다.
     await waitFor(() => expect(ctx.ops.some(o => o.op === 'stroke')).toBe(true));
     expect(ctx.ops.some(o => o.op === 'arc')).toBe(false);

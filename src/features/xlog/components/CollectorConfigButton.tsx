@@ -56,7 +56,7 @@ export const CollectorConfigButton = memo(function CollectorConfigButton({ colle
               className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-micro hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span className={`size-1.5 shrink-0 rounded-full ${c.connected ? 'bg-ok' : 'bg-danger'}`} aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-fg">{c.name}</span>
+              <span className="min-w-0 flex-1 truncate text-fg" title={`${c.host}:${c.port}`}>{c.label || c.name}</span>
               <span className="truncate font-mono text-fg-faint">{c.server_id}</span>
             </button>
           ))}

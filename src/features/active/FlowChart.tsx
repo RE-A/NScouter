@@ -30,6 +30,17 @@ import {
   type Track,
 } from './flowModel';
 import { t } from '../../i18n';
+import { onXLogData } from '../xlog/api/scouterApi';
+import { subscribe } from '../xlog/api/subscribe';
+import { serverNow } from '../xlog/utils/serverClock';
+import {
+  ingestReplays,
+  pruneReplays,
+  replayDot,
+  replayNeeded,
+  type Replay,
+  type ReplayDot,
+} from './replayModel';
 
 /** 단계별 점 색 — 게이지·목록과 같은 세 색이다 */
 const STEP_COLOR: Record<1 | 2 | 3, string> = {
@@ -47,6 +58,8 @@ interface FlowChartProps {
   tps: number | null;
   /** 머무는 점을 눌렀을 때 — 그 트랜잭션의 스택을 연다 */
   onPickLive: (row: ActiveService) => void;
+  /** 고른 서버. 끝난 XLog(다시 보기)를 이 서버 것만 흘린다 — 비었으면 전부 */
+  picked: ReadonlySet<number>;
   height?: number;
 }
 
@@ -55,6 +68,7 @@ export const FlowChart = memo(function FlowChart({
   polledAt,
   tps,
   onPickLive,
+  picked,
   height = 150,
 }: FlowChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -67,6 +81,26 @@ export const FlowChart = memo(function FlowChart({
   const [hover, setHover] = useState<FlowDot | null>(null);
   /** 화면에 적을 수. ref 로 세면 첫 렌더의 0 이 그대로 남는다 */
   const [running, setRunning] = useState(0);
+  /**
+   * 다시 보기 — 조회 사이에 끝나 버린 짧은 요청들(`replayModel.ts` 머리말).
+   * 액티브 조회만으로는 45 TPS 에서도 점이 서너 개뿐이었다.
+   */
+  const replaysRef = useRef<Replay[]>([]);
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  /** 초당 흘러간 끝난 건수 — 다시 보기가 살아 있는지 숫자로 */
+  const [flowed, setFlowed] = useState(0);
+
+  useEffect(() => {
+    return subscribe(
+      onXLogData(cols => {
+        // 액티브에서 이미 그리고 있는 것은 빼야 둘로 안 보인다
+        const seen = new Set<string>();
+        for (const tr of tracksRef.current.values()) if (tr.row.txid) seen.add(tr.row.txid);
+        replaysRef.current = ingestReplays(replaysRef.current, cols, pickedRef.current, seen, serverNow());
+      }),
+    );
+  }, []);
 
   /**
    * 조회 결과를 추적표에 반영한다.
@@ -108,7 +142,15 @@ export const FlowChart = memo(function FlowChart({
       tracksRef.current = settleTracks(tracksRef.current, now);
       const tracks = tracksRef.current;
 
-      const yMax = nextYMax(yMaxRef.current, neededYMax(tracks, now));
+      // 다시 보기는 콜렉터 시계로 돈다 — XLog 끝난 시각이 콜렉터 시계라서
+      const sNow = serverNow();
+      replaysRef.current = pruneReplays(replaysRef.current, sNow);
+      const replays = replaysRef.current;
+
+      const yMax = nextYMax(
+        yMaxRef.current,
+        Math.max(neededYMax(tracks, now), replayNeeded(replays, sNow)),
+      );
       if (yMax !== yMaxRef.current) {
         yMaxRef.current = yMax;
         setYMaxLabel(yMax);
@@ -117,6 +159,14 @@ export const FlowChart = memo(function FlowChart({
       const dots: FlowDot[] = [];
       for (const track of tracks.values()) dots.push(toDot(track, now, yMax));
       shownRef.current = dots;
+
+      const ghosts: ReplayDot[] = [];
+      for (const r of replays) {
+        const d = replayDot(r, sNow, yMax);
+        if (d) ghosts.push(d);
+      }
+      const passing = ghosts.length;
+      setFlowed(prev => (prev === passing ? prev : passing));
 
       const held = holdingCount(tracks);
       setRunning(prev => (prev === held ? prev : held));
@@ -135,6 +185,9 @@ export const FlowChart = memo(function FlowChart({
         ctx.lineTo(w, y);
         ctx.stroke();
       }
+
+      // **다시 보기를 맨 밑에.** 이미 끝난 것이라 지금 돌고 있는 것을 가리면 안 된다.
+      for (const d of ghosts) paintGhost(ctx, d, w, h);
 
       // **나가는 것을 먼저 그린다.** 끝난 것이 지금 돌고 있는 것을 가리면 안 된다.
       for (const d of dots) {
@@ -173,6 +226,10 @@ export const FlowChart = memo(function FlowChart({
         <span className="text-micro text-fg-muted">
           {t('돌고 있음')} <span className="font-mono tabular-nums text-fg">{running}</span>
           {' · '}
+          <span title={t('조회 사이에 끝난 짧은 요청을 끝난 XLog 로 조금 늦게(2.5초) 다시 흘립니다')}>
+            {t('지나가는 중')} <span className="font-mono tabular-nums text-fg">{flowed}</span>
+          </span>
+          {' · '}
           {t('초당 처리')}{' '}
           <span className="font-mono tabular-nums text-fg">
             {tps === null ? '—' : tps.toFixed(1)}
@@ -207,6 +264,19 @@ export const FlowChart = memo(function FlowChart({
     </section>
   );
 });
+
+/**
+ * 다시 보기 점 하나 — **작고 옅게.** 이미 끝난 것이라 눌러도 열 것이 없다.
+ * 에러는 빨갛게: 흐름 속에서 빨간 점이 섞여 지나가면 «지금 에러가 나고 있다» 가 보인다.
+ */
+function paintGhost(ctx: CanvasRenderingContext2D, d: ReplayDot, w: number, h: number): void {
+  ctx.globalAlpha = d.alpha * (d.error ? 0.95 : 0.75);
+  ctx.fillStyle = d.error ? CANVAS.error : STEP_COLOR[d.step];
+  ctx.beginPath();
+  ctx.arc(d.tx * w, (1 - d.ty) * h, d.error ? 3.2 : 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
 
 /** 점 하나. 머무는 것은 채우고, 들어오거나 나가는 것은 옅게 */
 function paint(ctx: CanvasRenderingContext2D, d: FlowDot, w: number, h: number): void {

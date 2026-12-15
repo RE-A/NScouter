@@ -16,7 +16,7 @@ import type { Grade, Threshold } from './threshold';
 
 /** 반원. 왼쪽 끝(180°)에서 오른쪽 끝(0°)으로 간다 */
 const START_DEG = 180;
-const SWEEP_DEG = 180;
+export const SWEEP_DEG = 180;
 
 /** 눈금의 출처. 화면이 «이 자가 어디서 왔는지» 를 말해야 한다 */
 export type ScaleKind = 'threshold' | 'observed';

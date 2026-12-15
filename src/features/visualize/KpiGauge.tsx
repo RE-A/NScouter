@@ -11,7 +11,7 @@
 // SVG 는 stroke 로 칠하므로 토큰 문자열(`T`)을 그대로 쓴다.
 
 import { memo } from 'react';
-import { arcPath, needleAt, polar, scaleLabel, type GaugeScale } from './gauge';
+import { arcPath, needleAt, polar, scaleLabel, SWEEP_DEG, type GaugeScale } from './gauge';
 import type { Grade } from './threshold';
 import { T } from '../../styles/tokens';
 import { t } from '../../i18n';
@@ -42,6 +42,8 @@ export const KpiGauge = memo(function KpiGauge({ value, scale, grade }: KpiGauge
   const needle = needleAt(value, scale.max);
   const tip = needle ? polar(CX, CY, R - TRACK / 2 - 3, needle.frac) : null;
   const hub = polar(CX, CY, 0, 0);
+  /** 바늘은 0 자리에 그리고 **돌려서** 놓는다 — 끝점을 바꾸면 2초마다 툭 옮겨 가고, 돌리면 미끄러진다(검토 A3) */
+  const rest = polar(CX, CY, R - TRACK / 2 - 3, 0);
 
   return (
     <svg
@@ -84,11 +86,17 @@ export const KpiGauge = memo(function KpiGauge({ value, scale, grade }: KpiGauge
           <line
             x1={hub.x}
             y1={hub.y}
-            x2={tip.x}
-            y2={tip.y}
+            x2={rest.x}
+            y2={rest.y}
             stroke={grade === 'danger' ? T.error : grade === 'warn' ? T.warn : T.text}
             strokeWidth={2}
             strokeLinecap="round"
+            data-frac={needle?.frac}
+            style={{
+              transform: `rotate(${(needle?.frac ?? 0) * SWEEP_DEG}deg)`,
+              transformOrigin: `${hub.x}px ${hub.y}px`,
+              transition: 'transform 300ms ease-out, stroke 300ms',
+            }}
           />
           <circle cx={hub.x} cy={hub.y} r={2.5} fill={T.textDim} />
           {/* **눈금을 넘었으면 끝에 표시를 남긴다.** 붙여 놓기만 하면

@@ -232,6 +232,15 @@ export function elapsedPct(elapsedMs: number, maxMs: number): number {
  * `300,000ms` 로 뜨면 자릿수를 세어야 «5분» 이 나온다 — 장애 중에 할 일이 아니다.
  * 그래서 여기서만 단위를 올린다. 1초 미만은 그대로 ms 로 둔다.
  */
+/**
+ * 조회 뒤 흐른 시간을 더한 **지금** 경과. 받은 시각을 모르면 받은 값 그대로.
+ *
+ * 흐린 행(못 닿은 서버·이어 붙인 행)에는 쓰지 않는다 — 그 값은 지난 조회 것이라 지금도 돌고 있는지 모른다.
+ */
+export function liveElapsed(elapsed: number, at: number | null, now: number): number {
+  return at === null ? elapsed : elapsed + Math.max(0, Math.round(now - at));
+}
+
 export function formatElapsed(ms: number): string {
   if (ms < 1_000) return `${ms}ms`;
   if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}초`;

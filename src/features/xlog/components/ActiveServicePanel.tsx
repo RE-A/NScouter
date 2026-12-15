@@ -4,7 +4,7 @@
 // 소요 시간 단계로 나눠 쌓는다 — 총 10건이어도 전부 3초 이상이면 장애고,
 // 100건이어도 전부 1초 미만이면 그냥 바쁜 것이다. 합계로는 둘이 구별되지 않는다.
 
-import { memo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useObjTypeStats } from '../hooks/useObjTypeStats';
 import {
   barFillPct,
@@ -22,6 +22,7 @@ import { SectionHeader } from '../../../components/SectionHeader';
 import { t } from '../../../i18n';
 import { Button } from '../../../components/Button';
 import type { ActiveSpeed } from '../api/scouterApi';
+import { peaksOf, recordPeaks, type PeakLog } from './peakHold';
 
 interface ActiveServicePanelProps {
   /**
@@ -69,6 +70,14 @@ export const ActiveServicePanel = memo(function ActiveServicePanel({
   const today = toDateString(Date.now());
   const isToday = day === '' || day === today;
   const stats = useObjTypeStats(objTypes, enabled, isToday ? undefined : day);
+
+  /** 서버마다 최근 30초 최고치 — 막대 위 얇은 선(`peakHold.ts`). 받을 때마다 한 번 기록한다 */
+  const [peakLog, setPeakLog] = useState<PeakLog>(() => new Map());
+  useEffect(() => {
+    const cur = new Map(stats.perObject.map(a => [a.obj_hash, speedTotal(a)] as const));
+    setPeakLog(prev => recordPeaks(prev, cur, Date.now()));
+  }, [stats.perObject]);
+  const peaks = useMemo(() => peaksOf(peakLog), [peakLog]);
 
   if (!enabled) return null;
 
@@ -157,7 +166,7 @@ export const ActiveServicePanel = memo(function ActiveServicePanel({
                         {speedTotal(a)}
                       </span>
                     </div>
-                    <SpeedBar speed={a} scale={eqScale} />
+                    <SpeedBar speed={a} scale={eqScale} peak={peaks.get(a.obj_hash)} />
                   </li>
                 ))}
               </ul>
@@ -251,26 +260,39 @@ export const ActiveServicePanel = memo(function ActiveServicePanel({
 function SpeedBar({
   speed,
   scale,
+  peak,
 }: {
   speed: { act1: number; act2: number; act3: number } | null;
   scale?: number;
+  /** 최근 최고치. 지금 값보다 높을 때만 선을 긋는다 */
+  peak?: number;
 }) {
   const segments = speed ? speedSegments({ obj_hash: 0, tps: 0, ...speed }) : [];
   const total = speed ? speed.act1 + speed.act2 + speed.act3 : 0;
   const fill = scale === undefined ? 100 : barFillPct(total, scale);
 
+  const peakPct = scale !== undefined && peak !== undefined && peak > total ? barFillPct(peak, scale) : null;
+
   return (
-    <div className="mt-1.5 h-1.5 overflow-hidden rounded-sm bg-line/40">
-      <div className="flex h-full" style={{ width: `${fill}%` }}>
+    <div className="relative mt-1.5 h-1.5 overflow-hidden rounded-sm bg-line/40">
+      {/* **미끄러지게** — 2초마다 툭 바뀌면 변화가 «깜빡임» 으로 읽힌다. 길이가 자라고 주는 것이 보여야 «몰리는 중» 이 읽힌다 */}
+      <div className="flex h-full transition-[width] duration-300 ease-out" style={{ width: `${fill}%` }}>
         {segments.map(s => (
           <div
             key={s.step}
-            className={STEP[s.step].cls}
+            className={`${STEP[s.step].cls} transition-[width] duration-300 ease-out`}
             style={{ width: `${s.pct}%` }}
             title={`${t(STEP[s.step].label)} ${s.count}${t('건')}`}
           />
         ))}
       </div>
+      {peakPct !== null && (
+        <div
+          className="absolute inset-y-0 w-0.5 bg-fg-muted transition-[left] duration-300"
+          style={{ left: `calc(${peakPct}% - 2px)` }}
+          title={`${t('최근 30초 최고')} ${peak}${t('건')}`}
+        />
+      )}
     </div>
   );
 }

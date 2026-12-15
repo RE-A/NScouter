@@ -62,6 +62,8 @@ export async function disconnectScouter(): Promise<void> {
 export interface CollectorStatus {
   /** 서버 프로필 이름 (없으면 `host:port`) */
   name: string;
+  /** 헤더에 적는 짧은 이름 — 이름을 안 붙인 서버는 주소를 줄인 것(`cjfwo-…-qa`). 전체는 마우스를 올리면 보인다 */
+  label: string;
   host: string;
   port: number;
   /** 콜렉터가 알려 준 서버 이름. 못 붙었으면 빈 문자열 */
@@ -774,6 +776,8 @@ export interface AppConfig {
   group_rule?: { tag_key?: string; pattern?: string };
   /** 비활성 자동 정리 주기(분). **0 이면 끕** — 전역이라 기본값이다 */
   auto_remove_inactive_min?: number;
+  /** 죽은 지 이만큼(분) 지난 서버를 이 PC 화면에서만 숨긴다. 0 이면 안 숨김. 없으면 60 */
+  hide_inactive_min?: number;
   /** XLog 버퍼 최대 건수. 없으면 300,000 */
   xlog_buffer_max?: number;
   /** XLog 점 앱 전체 예산 (판들이 나눠 쓴다). `xlog_buffer_max`(탭마다)를 대신한다 */

@@ -131,7 +131,9 @@ pub async fn connect_links(state: &AppState, targets: Vec<ConnectTarget>) -> Res
     state.close_all().await;
     *state.server_id.lock().await = None;
 
-    let links: Vec<Arc<CollectorLink>> = targets.iter().enumerate().map(|(i, t)| Arc::new(CollectorLink::new(i, t))).collect();
+    let mut made: Vec<CollectorLink> = targets.iter().enumerate().map(|(i, t)| CollectorLink::new(i, t)).collect();
+    crate::hub::dedupe_labels(&mut made);
+    let links: Vec<Arc<CollectorLink>> = made.into_iter().map(Arc::new).collect();
     // 동시에 붙는다 — 콜렉터가 멀면 하나씩 붙는 시간이 그대로 쌓인다
     let tasks: Vec<_> = links.iter().map(|l| {
         let l = l.clone();
@@ -317,6 +319,8 @@ pub async fn forget_xlog_window(app: &AppHandle, state: &AppState, label: &str) 
 #[derive(serde::Serialize)]
 pub struct CollectorStatus {
     pub name: String,
+    /// 헤더에 적는 짧은 이름 — 긴 로드밸런서 주소를 줄인 것. 전체는 마우스를 올리면 보인다
+    pub label: String,
     pub host: String,
     pub port: u16,
     /// 콜렉터가 알려 준 서버 이름. 못 붙었으면 빈 문자열
@@ -362,6 +366,7 @@ async fn connection_info(state: &AppState) -> Result<ConnectionInfo, String> {
         }
         collectors.push(CollectorStatus {
             name: l.name.clone(),
+            label: l.label.clone(),
             host: l.host.clone(),
             port: l.port,
             server_id: l.server_id.lock().await.clone().unwrap_or_default(),

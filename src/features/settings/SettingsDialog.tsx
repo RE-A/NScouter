@@ -2,17 +2,16 @@
 
 import { clampWideMax, WIDE_MAX_CHOICES, WIDE_TOTAL_CAP } from '../xlog/hooks/wideSearchAll';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clearCache, getCacheInfo, getConfig, saveConfig, type AppConfig, type CacheInfo, type PerfPrefs } from '../xlog/api/scouterApi';
+import { clearCache, getCacheInfo, getConfig, removeInactiveObjects, saveConfig, type AppConfig, type CacheInfo, type PerfPrefs } from '../xlog/api/scouterApi';
 import { DEFAULT_PERF } from '../xlog/api/perfDefaults';
 import { NumberField } from './NumberField';
 import {
   applyConfigToViewOptions,
   clampFontScale,
-  clampCleanupMin,
-  CLEANUP_MINUTES,
   FONT_SCALES,
 } from '../xlog/hooks/useViewOptions';
 import { T, F, FONT_MONO } from '../../styles/tokens';
+import { clampHideMin, DEFAULT_HIDE_MIN, HIDE_MINUTES } from '../xlog/components/hiddenInactive';
 import { t, toLang, type Lang } from '../../i18n';
 import { clampMaxItems, DEFAULT_MAX_ITEMS } from '../xlog/store/XLogDataStore';
 import { SHORTCUT_HELP, type ShortcutAction } from '../xlog/hooks/shortcuts';
@@ -113,7 +112,9 @@ export const SettingsDialog = memo(function SettingsDialog({ onClose }: Settings
    */
   const [sample, setSample] = useState<AgentObject[]>([]);
   /** 비활성 자동 정리 주기(분). 0 은 끕 */
-  const [cleanupMin, setCleanupMin] = useState(0);
+  const [hideMin, setHideMin] = useState(DEFAULT_HIDE_MIN);
+  /** 콜렉터에서 지우기 — 한 번 더 눌러야 지운다(남의 화면까지 바뀐다). 'done' 이면 지웠다 */
+  const [purge, setPurge] = useState<'idle' | 'confirm' | 'busy' | 'done' | string>('idle');
 
   /** 지금 규칙으로 몇 개가 묶이나 — 정규식이 깨져 있으면 그것도 여기서 말한다 */
   const rulePreview = useMemo(() => {
@@ -154,7 +155,7 @@ export const SettingsDialog = memo(function SettingsDialog({ onClose }: Settings
       setLangValue(toLang(cfg.ui_language));
       const th = toTheme(cfg.ui_theme);
       setTheme(th);
-      setCleanupMin(clampCleanupMin(cfg.auto_remove_inactive_min));
+      setHideMin(clampHideMin(cfg.hide_inactive_min));
       setGroupRule({
         tagKey: cfg.group_rule?.tag_key ?? DEFAULT_GROUP_RULE.tagKey,
         pattern: cfg.group_rule?.pattern ?? DEFAULT_GROUP_RULE.pattern,
@@ -188,7 +189,7 @@ export const SettingsDialog = memo(function SettingsDialog({ onClose }: Settings
         ui_language: lang,
         ui_theme: theme,
         group_rule: { tag_key: groupRule.tagKey, pattern: groupRule.pattern },
-        auto_remove_inactive_min: cleanupMin,
+        hide_inactive_min: hideMin,
         xlog_point_budget: bufferMax,
         wide_search_max: wideMax,
         cache_max_mb: cacheMb,
@@ -209,7 +210,7 @@ export const SettingsDialog = memo(function SettingsDialog({ onClose }: Settings
     }
     // **여기 빠뜨리면 조용히 옛 값이 저장된다.** `theme` 이 빠져 있어서, 테마를 고르고
     // 저장하면 처음 값(dark)이 그대로 쓰였다 — 화면에서는 「바꿔도 안 먹는다」로 보인다.
-  }, [config, dataDir, bindInline, fontScale, lang, bufferMax, wideMax, cacheMb, perf, theme, groupRule, cleanupMin]);
+  }, [config, dataDir, bindInline, fontScale, lang, bufferMax, wideMax, cacheMb, perf, theme, groupRule, hideMin]);
 
   return (
     <Dialog
@@ -335,28 +336,59 @@ export const SettingsDialog = memo(function SettingsDialog({ onClose }: Settings
             몇 개로 묶이는지를 바로 보여 준다 — 0 이면 규칙이 안 맞는 것이다. */}
         <div style={{ ...sectionDescStyle, marginTop: 6 }}>{rulePreview}</div>
 
-        {/* 비활성 정리 — 서비스 묶기 옆에 둔다. Task 가 갈리면서 쌓이는 것이라
-            같은 이야기의 뒷면이다. */}
-        <div style={{ ...sectionTitleStyle, marginTop: 14 }}>{t('비활성 자동 정리')}</div>
+        {/* 내려간 서버 숨기기 — 서비스 묶기 옆에 둔다. Task 가 갈리면서 쌓이는 것이라
+            같은 이야기의 뒷면이다. **이 PC 화면에서만** 숨긴다 — 콜렉터는 안 건드린다 */}
+        <div style={{ ...sectionTitleStyle, marginTop: 14 }}>{t('내려간 서버 숨기기')}</div>
         <div style={sectionDescStyle}>
-          {t('콜렉터는 내려간 서버를 스스로 지우지 않습니다. Task 가 자주 갈리는 곳에서는 목록이 계속 늘어납니다.')}
-          <br />
-          <span style={{ color: T.warn }}>
-            {t('※ 정리는 콜렉터 전체에 미칩니다 — 같은 서버를 보는 다른 사람 화면에서도 사라집니다. 그래서 기본은 «안 함» 입니다.')}
-          </span>
+          {t('콜렉터는 내려간 서버를 스스로 지우지 않습니다. 내려간 지 이만큼 지난 서버를 이 PC 화면에서만 숨깁니다 — 콜렉터와 다른 사람 화면은 그대로입니다.')}
         </div>
         <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-          {CLEANUP_MINUTES.map(m => (
+          {HIDE_MINUTES.map(m => (
             <Button
               key={m}
-              onClick={() => setCleanupMin(m)}
-              aria-pressed={cleanupMin === m}
+              onClick={() => setHideMin(m)}
+              aria-pressed={hideMin === m}
               size="md"
               style={{ fontSize: F.small }}
             >
-              {m === 0 ? t('안 함') : m < 60 ? `${m}${t('분')}` : `${m / 60}${t('시간')}`}
+              {m === 0 ? t('안 숨김') : m < 60 ? `${m}${t('분')}` : `${m / 60}${t('시간')}`}
             </Button>
           ))}
+        </div>
+        {/* 콜렉터에서 실제로 지우기 — 깊이 두고 한 번 더 묻는다. 남의 화면까지 바뀌는 유일한 길이다 */}
+        <div style={{ ...sectionDescStyle, marginTop: 10 }}>
+          <span style={{ color: T.warn }}>
+            {t('콜렉터에서 지우기는 같은 콜렉터를 보는 모든 사람 화면에서 사라집니다.')}
+          </span>
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          {purge === 'confirm' ? (
+            <>
+              <Button
+                size="md"
+                style={{ fontSize: F.small, color: T.error }}
+                onClick={() => {
+                  setPurge('busy');
+                  removeInactiveObjects()
+                    .then(() => setPurge('done'))
+                    .catch(e => setPurge(String(e)));
+                }}
+              >
+                {t('모든 사람 화면에서 지우기')}
+              </Button>
+              <Button size="md" style={{ fontSize: F.small }} onClick={() => setPurge('idle')}>
+                {t('취소')}
+              </Button>
+            </>
+          ) : (
+            <Button size="md" style={{ fontSize: F.small }} disabled={purge === 'busy'} onClick={() => setPurge('confirm')}>
+              {purge === 'busy' ? t('지우는 중…') : t('내려간 서버를 콜렉터에서 지우기…')}
+            </Button>
+          )}
+          {purge === 'done' && <span style={{ fontSize: F.small, color: T.textMuted }}>{t('지웠습니다')}</span>}
+          {purge !== 'idle' && purge !== 'confirm' && purge !== 'busy' && purge !== 'done' && (
+            <span style={{ fontSize: F.small, color: T.error }}>{purge}</span>
+          )}
         </div>
       </div>
 

@@ -111,3 +111,55 @@ export function planBackfill(input: BackfillInput): BackfillPlan {
 
   return { jobs, next: { hashes: [...new Set([...known, ...hashes])] } };
 }
+
+/**
+ * **숨어 있던 동안의 구멍.**
+ *
+ * 판 묶음 뒤쪽 탭은 받지도 그리지도 않는다(받는 것은 보이는 판만). 다시 앞으로 꺼내면 그때부터 받으므로
+ * 숨은 동안의 구간이 빈 채 남았다 — 실측 45초 공백(검토 문서 U1).
+ *
+ * 숨기 직전 가진 가장 늦은 점(`hiddenNewest`)과 다시 보인 뒤 처음 받은 점(`freshOldest`) 사이를 받는다.
+ * 다시 보인 뒤 아직 받은 것이 없으면 지금까지. 창 밖·오늘 아닌 쪽은 자른다. 짧으면 안 받는다.
+ */
+export function planGap(input: {
+  now: number;
+  timeRangeMs: number;
+  hashes: readonly number[];
+  hiddenNewest: number | null;
+  freshOldest: number | null;
+}): BackfillJob | null {
+  const { now, timeRangeMs, hashes, hiddenNewest, freshOldest } = input;
+  if (hashes.length === 0 || hiddenNewest === null) return null;
+  const stime = Math.max(hiddenNewest + 1, now - timeRangeMs, dayStart(now));
+  const etime = (freshOldest ?? now) - 1;
+  if (etime - stime < MIN_BACKFILL_MS) return null;
+  return { stime, etime, objHashes: [...hashes] };
+}
+
+/** 예상 건수를 낼 만큼 스트림을 받았다고 볼 최소 구간. 이보다 짧으면 한두 건으로 수만 건을 짐작하게 된다 */
+export const MIN_RATE_SPAN_MS = 3_000;
+
+/**
+ * 채울 구간에 대략 몇 건이 있을까 — 진행 표시의 «약 N건» (검토 U6).
+ *
+ * 채우는 구간 **오른쪽**(가장 늦은 job 끝 이후)은 스트림이 이미 준 것이라, 그 구간의 초당 건수로
+ * 채울 구간 길이를 곱한다. 트래픽이 시간대마다 다르면 틀리므로 «약» 으로만 말한다.
+ * 스트림 것이 너무 짧게만 있으면 null — 모르는 것을 숫자로 적지 않는다.
+ *
+ * @param endTimes 저장소에 있는 점들의 끝 시각
+ */
+export function estimateBackfill(endTimes: Iterable<number>, jobs: readonly BackfillJob[], now: number): number | null {
+  if (jobs.length === 0) return null;
+  let after = 0;
+  let span = 0;
+  for (const j of jobs) {
+    after = Math.max(after, j.etime);
+    span += Math.max(0, j.etime - j.stime);
+  }
+  const rateSpan = now - after;
+  if (rateSpan < MIN_RATE_SPAN_MS) return null;
+  let n = 0;
+  for (const t of endTimes) if (t >= after && t <= now) n += 1;
+  if (n === 0) return null;
+  return Math.round((n / rateSpan) * span);
+}

@@ -128,6 +128,12 @@ pub struct AppConfig {
     /// 남의 화면을 건드리는 일을 기본으로 켜 둘 수는 없다.
     #[serde(default)]
     pub auto_remove_inactive_min: u32,
+    /// 죽은 지 이만큼(분) 지난 서버를 **이 PC 화면에서만** 숨긴다. 0 이면 안 숨긴다. 없으면 60.
+    ///
+    /// 콜렉터에서 지우는 위 정리와 달리 남의 화면을 안 건드리므로 기본으로 켠다.
+    /// (위 `auto_remove_inactive_min` 은 예전 설정 파일을 읽으려고 남겨 둔다 — 이제 자동으로 돌리지 않는다)
+    #[serde(default = "default_hide_inactive_min")]
+    pub hide_inactive_min: u32,
     /// Visualize 탭의 지표 임계값
     #[serde(default)]
     pub kpi_thresholds: Vec<KpiThresholdPrefs>,
@@ -759,6 +765,7 @@ impl Default for AppConfig {
             active_dashboard: String::new(),
             group_rule: GroupRulePrefs::default(),
             auto_remove_inactive_min: 0,
+            hide_inactive_min: default_hide_inactive_min(),
             // 비워 둔다. 화면이 기본 임계를 들고 있으므로(`threshold.DEFAULT_THRESHOLDS`)
             // 여기서 같은 수를 한 벌 더 적으면 두 곳이 갈린다.
             kpi_thresholds: Vec::new(),
@@ -804,6 +811,11 @@ impl AppConfig {
     }
 }
 
+
+/// 죽은 서버를 화면에서 숨기기까지(분) — 기본 1시간
+fn default_hide_inactive_min() -> u32 {
+    60
+}
 
 #[cfg(test)]
 mod theme_default_tests {

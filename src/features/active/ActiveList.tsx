@@ -15,6 +15,7 @@ import {
   elapsedPct,
   formatElapsed,
   heldMs,
+  liveElapsed,
   resourceOf,
   rowKey,
   stepOf,
@@ -22,6 +23,7 @@ import {
   type SpeedStep,
 } from './activeModel';
 import { t } from '../../i18n';
+import { useTick } from './useTick';
 
 /** 막대·글자색. 게이지와 같은 세 단계다 */
 const STEP: Record<SpeedStep, { bar: string; text: string }> = {
@@ -77,6 +79,8 @@ export const ActiveList = memo(function ActiveList({
   onPick,
   onPickQuery,
 }: ActiveListProps) {
+  // 0.5초마다 — 줄이 수십 개라 게이지보다 성기게
+  const now = useTick(500, rows.length > 0 && at !== null);
   if (rows.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-body text-fg-faint">
@@ -88,10 +92,12 @@ export const ActiveList = memo(function ActiveList({
   return (
     <ol className="divide-y divide-line/40">
       {rows.map(row => {
-        const step = stepOf(row.elapsed);
         const res = resourceOf(row);
         // 어느 쪽이든 «이번에 받은 값이 아니다» 라 다루는 법이 같다
         const old = stale.has(row.obj_hash) || carriedRows.has(rowKey(row));
+        // 이번에 받은 행만 흘러간다 — 흐린 행은 지금도 도는지 모른다
+        const elapsed = old ? row.elapsed : liveElapsed(row.elapsed, at, now);
+        const step = stepOf(elapsed);
         const held = at === null || old ? null : heldMs(holds, row, at);
         const server = serverName(row.obj_hash);
 
@@ -123,12 +129,12 @@ export const ActiveList = memo(function ActiveList({
               {/* 막대 + 경과. 가장 오래된 것이 가득 찬다 */}
               <span className="flex w-[124px] shrink-0 flex-col gap-1 pt-0.5">
                 <span className={`text-right font-mono text-base tabular-nums ${STEP[step].text}`}>
-                  {formatElapsed(row.elapsed)}
+                  {formatElapsed(elapsed)}
                 </span>
                 <span className="flex h-1.5 overflow-hidden rounded-full bg-base">
                   <span
                     className={`${STEP[step].bar} transition-[width] duration-300`}
-                    style={{ width: `${elapsedPct(row.elapsed, maxElapsed)}%` }}
+                    style={{ width: `${elapsedPct(elapsed, liveElapsed(maxElapsed, at, now))}%` }}
                   />
                 </span>
               </span>
