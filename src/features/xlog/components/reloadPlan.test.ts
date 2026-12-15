@@ -6,6 +6,7 @@ import { needsRestart } from './reloadPlan';
 
 const c = (over: Partial<CollectorStatus> = {}): CollectorStatus => ({
   name: 'A',
+  label: 'A',
   host: 'h',
   port: 6100,
   server_id: 'S',

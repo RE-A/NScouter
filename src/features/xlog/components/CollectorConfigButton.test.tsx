@@ -10,6 +10,7 @@ import type { CollectorStatus } from '../api/scouterApi';
 
 const c = (name: string, connected = true): CollectorStatus => ({
   name,
+  label: name,
   host: `${name}.local`,
   port: 6100,
   server_id: `SID-${name}`,

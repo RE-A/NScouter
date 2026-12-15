@@ -309,7 +309,7 @@ Blob 길이 헤더:
 App.tsx
 ├── 헤더: ServerSwitcher · ConnectionDialog · AlertPanel(알림 배지)
 ├── SettingsDialog / ConfigSettingsDialog / FilterDialog   (대화상자)
-├── AgentSelectorPanel                     서버 트리 (타입·그룹·서비스 묶기, 비활성 정리)
+├── AgentSelectorPanel                     서버 트리 (타입·그룹·서비스 묶기, 내려간 서버 이 PC 에서 숨기기)
 └── 상단 탭
     ├── xlog
     │   ├── XLogTabBar · XLogToolbar

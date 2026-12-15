@@ -49,6 +49,64 @@ impl ConnectTarget {
             n.to_string()
         }
     }
+
+    /// 화면에 적을 **짧은 이름.** 사람이 붙인 이름이 있으면 그것, 없으면 주소를 줄인 것(`short_host`).
+    ///
+    /// `label()` 은 콜렉터를 가리는 열쇠로도 쓰여(저장된 통계·화면용 해시) 바꾸지 않는다 — 이것은 보이기만 한다.
+    pub fn short_label(&self) -> String {
+        let n = self.name.trim();
+        // 다시 붙을 때(F5)는 원래 이름(`host:port`)을 그대로 넘겨받는다 — 그것도 «이름 없음» 이다
+        if n.is_empty() || n == format!("{}:{}", self.host.trim(), self.port) {
+            short_host(&self.host, self.port)
+        } else {
+            n.to_string()
+        }
+    }
+}
+
+/// 콜렉터의 기본 포트 — 이 포트면 이름에 안 적는다
+pub const DEFAULT_COLLECTOR_PORT: u16 = 6100;
+
+/// 주소를 헤더에 들어갈 만큼 줄인다.
+///
+/// `cjfwo-mgmt-scouter-nlb-in-qa-6259e7c67b0d9067.elb.ap-northeast-2.amazonaws.com:6100` 이 헤더를 다 먹었다.
+/// - IP 는 그대로 (줄이면 못 알아본다)
+/// - 도메인은 첫 마디만 — 같은 회사 안에서 뒤쪽은 다 같다
+/// - AWS 로드밸런서는 이름 뒤에 붙는 식별 꼬리(`-6259e7c67b0d9067`, `-1234567890`)와 앞의 `internal-` 을 뗀다
+/// - 기본 포트(6100)는 안 적는다
+pub fn short_host(host: &str, port: u16) -> String {
+    let h = host.trim();
+    let is_ip = h.parse::<std::net::IpAddr>().is_ok();
+    let mut s = if is_ip { h.to_string() } else { h.split('.').next().unwrap_or(h).to_string() };
+    if !is_ip && h.to_ascii_lowercase().contains(".elb.") {
+        if let Some(rest) = s.strip_prefix("internal-") {
+            s = rest.to_string();
+        }
+        if let Some(i) = s.rfind('-') {
+            let tail = &s[i + 1..];
+            let hex = tail.len() >= 8 && tail.chars().all(|c| c.is_ascii_hexdigit());
+            if hex && i > 0 {
+                s.truncate(i);
+            }
+        }
+    }
+    if s.is_empty() {
+        s = h.to_string();
+    }
+    if port == DEFAULT_COLLECTOR_PORT { s } else { format!("{s}:{port}") }
+}
+
+/// 함께 붙은 콜렉터끼리 짧은 이름이 겹치면 그 둘은 원래 이름(`host:port`)으로 둔다 — 헤더에서 둘을 못 가른다
+pub fn dedupe_labels(links: &mut [CollectorLink]) {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for l in links.iter() {
+        *count.entry(l.label.clone()).or_default() += 1;
+    }
+    for l in links.iter_mut() {
+        if count.get(&l.label).copied().unwrap_or(0) > 1 {
+            l.label = l.name.clone();
+        }
+    }
 }
 
 /// 콜렉터 하나의 연결 묶음
@@ -56,8 +114,10 @@ pub struct CollectorLink {
     /// 고유 번호 (프로필 순서). 화면용 해시 표(`ObjMap`)가 이 번호로 콜렉터를 가린다.
     /// 주 콜렉터는 이 번호가 아니라 `AppState` 목록의 맨 앞이다
     pub idx: usize,
-    /// 화면에 보일 이름 (프로필 이름 또는 `host:port`)
+    /// 콜렉터를 가리는 이름 (프로필 이름 또는 `host:port`). 저장된 통계·화면용 해시의 열쇠라 바꾸지 않는다
     pub name: String,
+    /// 화면에 적는 짧은 이름 (`ConnectTarget::short_label`). 함께 붙은 콜렉터끼리 겹치면 `name` 으로 둔다(`dedupe_labels`)
+    pub label: String,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -100,6 +160,7 @@ impl CollectorLink {
         Self {
             idx,
             name: t.label(),
+            label: t.short_label(),
             host: t.host.trim().to_string(),
             port: t.port,
             user: t.user.clone(),
@@ -248,7 +309,9 @@ impl CollectorLink {
 
     /// 해시가 겹쳐 다른 값을 받은 오브젝트의 화면 이름
     pub fn tagged_name(&self, name: &str) -> String {
-        format!("{name}{NAME_TAG}{}", self.name)
+        // 짧은 이름으로 붙인다 — 긴 주소가 서버 이름마다 따라붙으면 목록이 읽히지 않는다.
+        // 되찾는 쪽(`AppState::link_named`)은 짧은 이름과 원래 이름을 둘 다 받는다
+        format!("{name}{NAME_TAG}{}", self.label)
     }
 }
 
@@ -442,6 +505,49 @@ mod tests {
         let e = gather(vec![(a, Err::<i32, _>("x".to_string())), (b, Err("y".to_string()))]).err();
         assert_eq!(e.as_deref(), Some("x (A) / y (B)"));
         assert!(gather::<i32>(vec![]).is_err());
+    }
+
+    #[test]
+    fn 긴_로드밸런서_주소는_이름만_남긴다() {
+        assert_eq!(
+            short_host("cjfwo-mgmt-scouter-nlb-in-qa-6259e7c67b0d9067.elb.ap-northeast-2.amazonaws.com", 6100),
+            "cjfwo-mgmt-scouter-nlb-in-qa"
+        );
+        assert_eq!(
+            short_host("internal-cjfwi-mgmt-scouter-lb-in-600033a4f2a7c9b5.elb.ap-northeast-2.amazonaws.com", 6100),
+            "cjfwi-mgmt-scouter-lb-in"
+        );
+        // 클래식 로드밸런서의 숫자 꼬리
+        assert_eq!(short_host("my-lb-1234567890.ap-northeast-2.elb.amazonaws.com", 6100), "my-lb");
+        // 기본 포트가 아니면 적는다
+        assert_eq!(short_host("my-lb-1234567890.ap-northeast-2.elb.amazonaws.com", 6101), "my-lb:6101");
+    }
+
+    #[test]
+    fn 로드밸런서가_아니면_첫_마디만_IP_는_그대로() {
+        assert_eq!(short_host("scouter-qa.corp.local", 6100), "scouter-qa");
+        // 로드밸런서가 아니면 꼬리를 떼지 않는다 — 이름의 일부일 수 있다
+        assert_eq!(short_host("app-deadbeef01.corp.local", 6100), "app-deadbeef01");
+        assert_eq!(short_host("10.0.1.23", 6100), "10.0.1.23");
+        assert_eq!(short_host("10.0.1.23", 7100), "10.0.1.23:7100");
+        assert_eq!(short_host("localhost", 6100), "localhost");
+    }
+
+    #[test]
+    fn 사람이_붙인_이름이_있으면_그대로_쓴다() {
+        let t = ConnectTarget { name: "QA".into(), host: "a.elb.x.amazonaws.com".into(), port: 6100, user: "u".into(), pass: String::new() };
+        assert_eq!(t.short_label(), "QA");
+        // 다시 붙을 때 넘어오는 원래 이름(`host:port`)은 이름이 없는 것으로 본다
+        let r = ConnectTarget { name: "a.elb.x.amazonaws.com:6100".into(), host: "a.elb.x.amazonaws.com".into(), port: 6100, user: "u".into(), pass: String::new() };
+        assert_eq!(r.short_label(), "a");
+    }
+
+    #[test]
+    fn 짧은_이름이_겹치면_원래_이름으로_둔다() {
+        let mk = |h: &str| CollectorLink::new(0, &ConnectTarget { name: String::new(), host: h.into(), port: 6100, user: "u".into(), pass: String::new() });
+        let mut v = vec![mk("scouter.a.local"), mk("scouter.b.local"), mk("other.local")];
+        dedupe_labels(&mut v);
+        assert_eq!(v.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["scouter.a.local:6100", "scouter.b.local:6100", "other"]);
     }
 
     #[test]
