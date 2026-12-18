@@ -21,19 +21,20 @@ interface PeriodTableProps {
   onExportView: (rows: ServiceStats[], totalBusy: number) => void;
 }
 
+// 머리글(이름 + ⓘ + 정렬 표시)이 잘리지 않는 너비. 서비스 칸은 남는 폭을 다 가져간다(최소 이만큼)
 const WIDTH: Record<PeriodCol, number> = {
-  service: 360,
-  share: 84,
-  count: 104,
-  tps: 76,
-  peak: 84,
-  avg: 80,
-  p50: 76,
-  p90: 76,
-  p99: 80,
-  max: 88,
-  err: 76,
-  errors: 84,
+  service: 280,
+  share: 112,
+  count: 100,
+  tps: 108,
+  peak: 108,
+  avg: 104,
+  p50: 104,
+  p90: 104,
+  p99: 104,
+  max: 104,
+  err: 92,
+  errors: 112,
 };
 
 const int = (v: number) => Math.round(v).toLocaleString();
@@ -129,10 +130,10 @@ export const PeriodTable = memo(function PeriodTable({ rows, secs, selected, onS
         </Button>
       </div>
       <div className="st-card min-h-0 flex-1 overflow-auto">
-        <table className="table-fixed border-collapse" style={{ width: totalWidth }}>
+        <table className="w-full table-fixed border-collapse" style={{ minWidth: totalWidth }}>
           <colgroup>
             {PERIOD_COLS.map(c => (
-              <col key={c} style={{ width: WIDTH[c] }} />
+              <col key={c} style={c === 'service' ? undefined : { width: WIDTH[c] }} />
             ))}
           </colgroup>
           <thead className="sticky top-0 z-10 bg-overlay text-small text-fg-dim shadow-[0_1px_0_var(--border-strong)]">

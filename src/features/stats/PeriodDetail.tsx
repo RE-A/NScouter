@@ -59,7 +59,7 @@ export const PeriodDetail = memo(function PeriodDetail({ jobId, service, dayWind
     const x = (i: number) => (n <= 1 ? 0.5 : i / (n - 1));
     const has = (d: DaySummary) => d.count > 0;
     const dayCount: Plot = {
-      lines: [{ pts: days.map((d, i) => [x(i), d.count]), color: CANVAS.accent }],
+      lines: [{ pts: days.map((d, i) => [x(i), d.count]), color: CANVAS.accent, dots: true }],
       yMax: Math.max(1, ...days.map(d => d.count)) * 1.1,
       yFmt: int,
       xLeft: xl,
@@ -67,8 +67,8 @@ export const PeriodDetail = memo(function PeriodDetail({ jobId, service, dayWind
     };
     const dayMs: Plot = {
       lines: [
-        { pts: days.map((d, i) => [x(i), has(d) ? d.p90_ms : null]), color: CANVAS.textMuted, dash: true },
-        { pts: days.map((d, i) => [x(i), has(d) ? d.avg_ms : null]), color: CANVAS.accent },
+        { pts: days.map((d, i) => [x(i), has(d) ? d.p90_ms : null]), color: CANVAS.textMuted, dash: true, dots: true },
+        { pts: days.map((d, i) => [x(i), has(d) ? d.avg_ms : null]), color: CANVAS.accent, dots: true },
       ],
       yMax: Math.max(1, ...days.filter(has).map(d => Math.max(d.p90_ms, d.avg_ms))) * 1.1,
       yFmt: int,
@@ -79,14 +79,14 @@ export const PeriodDetail = memo(function PeriodDetail({ jobId, service, dayWind
     const hx = (i: number) => i / 23;
     const hourCount: Plot = {
       // 거르기로 빠진 시각은 끊는다 — 0 으로 그리면 «그 시각엔 호출이 없다» 로 읽힌다
-      lines: [{ pts: hours.map((h, i) => [hx(i), h.hours > 0 ? h.perHour : null]), color: CANVAS.accent }],
+      lines: [{ pts: hours.map((h, i) => [hx(i), h.hours > 0 ? h.perHour : null]), color: CANVAS.accent, dots: true }],
       yMax: Math.max(1, ...hours.map(h => h.perHour)) * 1.1,
       yFmt: int,
       xLeft: '00',
       xRight: '23',
     };
     const hourMs: Plot = {
-      lines: [{ pts: hours.map((h, i) => [hx(i), h.avg]), color: CANVAS.accent }],
+      lines: [{ pts: hours.map((h, i) => [hx(i), h.avg]), color: CANVAS.accent, dots: true }],
       yMax: Math.max(1, ...hours.map(h => h.avg ?? 0)) * 1.1,
       yFmt: int,
       xLeft: '00',
@@ -96,7 +96,7 @@ export const PeriodDetail = memo(function PeriodDetail({ jobId, service, dayWind
     const top = Math.max(2, ...cc.map(p => p[0]));
     const lx = (ms: number) => Math.log(Math.max(1, ms)) / Math.log(top);
     const dist: Plot = {
-      lines: [{ pts: cc.map(([ms, f]) => [lx(ms), f * 100]), color: CANVAS.accent }],
+      lines: [{ pts: cc.map(([ms, f]) => [lx(ms), f * 100]), color: CANVAS.accent, dots: true }],
       yMax: 100,
       yFmt: v => `${Math.round(v)}%`,
       xLeft: '1ms',
