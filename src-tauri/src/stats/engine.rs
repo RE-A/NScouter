@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::raw::RawSink;
-use super::model::{Book, RangeCoverage, Sample, StatsRange, StatsRequest};
+use super::model::{Book, RangeCoverage, Sample, StatsRange, StatsRequest, PERIOD_SERIES_MS};
 use crate::cache::xlog::past_page;
 use crate::hub::CollectorLink;
 use crate::mcp::digest::{plan_slices, GroupRule, Patterns, Slice, SortBy, Window, SLICE_MS};
@@ -72,6 +72,10 @@ struct Plan {
 /// 조각 하나의 일
 struct Task {
     range: usize,
+    /// 현재(기준) 쪽에 세나 — 비교의 기준 구간, 그리고 기간 통계는 전부
+    cur: bool,
+    /// 날마다 따로 셀 칸 — 비교의 과거 구간 순번, 기간 통계의 날 순번
+    day: Option<usize>,
     slice: Slice,
     hashes: Arc<Vec<i32>>,
 }
@@ -232,19 +236,22 @@ pub fn run(
     if links.is_empty() {
         return Err("연결되지 않음".into());
     }
-    let ranges: Vec<StatsRange> = std::iter::once(req.current).chain(req.baselines.iter().copied()).collect();
     let tz = req.tz_offset_ms;
     let servers = Target::of(req);
     let rule = group_rule(state);
+    let period = req.is_period();
+    // 구간들 — 비교: 기준 + 과거들. 기간 통계: 날마다 고른 요일·시각의 창
+    let spans = spans_of(req);
+    let ranges: Vec<StatsRange> = spans.iter().map(|s| s.range).collect();
 
     // 1) 구간마다·콜렉터마다 서버를 찾고 조각을 짠다
-    let mut coverage: Vec<RangeCoverage> = ranges
+    let mut coverage: Vec<RangeCoverage> = spans
         .iter()
-        .enumerate()
-        .map(|(i, r)| RangeCoverage {
-            kind: if i == 0 { "current" } else { "baseline" }.into(),
-            stime: r.stime,
-            etime: r.etime,
+        .map(|s| RangeCoverage {
+            kind: s.kind.into(),
+            day: s.day.unwrap_or(0),
+            stime: s.range.stime,
+            etime: s.range.etime,
             ..RangeCoverage::default()
         })
         .collect();
@@ -267,7 +274,7 @@ pub fn run(
             let hashes_of: HashMap<String, Arc<Vec<i32>>> = plan.by_date.into_iter().map(|(d, h)| (d, Arc::new(h))).collect();
             for slice in plan_slices(Window { stime: r.stime, etime: r.etime }, tz, SLICE_MS, SortBy::Slowest) {
                 if let Some(h) = hashes_of.get(&slice.date) {
-                    q.push_back(Task { range: ri, slice, hashes: h.clone() });
+                    q.push_back(Task { range: ri, cur: spans[ri].cur, day: spans[ri].day, slice, hashes: h.clone() });
                     coverage[ri].slices += 1;
                 }
             }
@@ -316,7 +323,8 @@ pub fn run(
                                 conn = link.open().ok();
                             }
                             let Some(c) = conn.as_mut() else { continue };
-                            outcome = scan_slice(c, &link, state, &task, filters, page_rows, ctl, raw_out.as_ref());
+                            let book = if period { Book::with_step(PERIOD_SERIES_MS, tz) } else { Book::default() };
+                            outcome = scan_slice(c, &link, state, &task, filters, page_rows, ctl, raw_out.as_ref(), book);
                             if outcome.is_ok() {
                                 break;
                             }
@@ -397,6 +405,23 @@ pub fn run(
     Ok((coverage, book.into_inner().unwrap_or_else(|p| p.into_inner()), names))
 }
 
+/// 훑을 구간 하나 — 어느 쪽에 세고, 날마다 따로 셀 칸은 어디인가
+struct Span {
+    range: StatsRange,
+    kind: &'static str,
+    cur: bool,
+    day: Option<usize>,
+}
+
+fn spans_of(req: &StatsRequest) -> Vec<Span> {
+    if req.is_period() {
+        return req.period_ranges().into_iter().map(|(range, d)| Span { range, kind: "period", cur: true, day: Some(d) }).collect();
+    }
+    std::iter::once(Span { range: req.current, kind: "current", cur: true, day: None })
+        .chain(req.baselines.iter().enumerate().map(|(i, b)| Span { range: *b, kind: "baseline", cur: false, day: Some(i) }))
+        .collect()
+}
+
 /// 원본 CSV 를 쓸 때 조각이 알아야 할 것
 struct RawOut<'a> {
     /// 원래 해시 → 서버 이름 (이 콜렉터)
@@ -415,11 +440,11 @@ fn scan_slice(
     page_rows: i32,
     ctl: &Control,
     raw: Option<&RawOut>,
+    mut book: Book,
 ) -> Result<(Book, u64, u64, Vec<String>), String> {
     let mut lines: Vec<String> = Vec::new();
-    let current = task.range == 0;
+    let current = task.cur;
     let sl = &task.slice;
-    let mut book = Book::default();
     let (mut n_scanned, mut n_matched) = (0u64, 0u64);
     // 페이지 경계에서 같은 시각의 트랜잭션이 다시 온다(F-28) — 조각 안에서 한 번만 센다
     let mut seen: HashSet<i64> = HashSet::new();
@@ -454,11 +479,10 @@ fn scan_slice(
                     let server = r.names.get(&x.obj_hash).map(String::as_str).unwrap_or("");
                     lines.push(super::raw::line(current, x, name, server, r.tz));
                 }
-                if !current {
-                    // 과거 구간 순번 = 범위 순번 − 1 (0 번이 기준)
-                    book.add_day(name, task.range - 1, x);
+                if let Some(d) = task.day {
+                    book.add_day(name, d, x);
                 }
-                let entry = book.by_service.entry(name.clone()).or_default();
+                let entry = book.entry(name);
                 let agg = if current { &mut entry.0 } else { &mut entry.1 };
                 agg.add(x, || Sample {
                     txid: x.txid.to_string(),
@@ -518,10 +542,11 @@ pub fn estimate(state: &AppState, req: &StatsRequest) -> Result<Estimate, String
     let servers = Target::of(req);
     let rule = group_rule(state);
     let filters = Filters::of(req);
-    let ranges: Vec<StatsRange> = std::iter::once(req.current).chain(req.baselines.iter().copied()).collect();
+    let spans = spans_of(req);
     let mut out = Estimate::default();
-    for (ri, r) in ranges.iter().enumerate() {
-        let mut er = EstimateRange { kind: if ri == 0 { "current" } else { "baseline" }.into(), stime: r.stime, etime: r.etime, ..Default::default() };
+    for sp in &spans {
+        let r = &sp.range;
+        let mut er = EstimateRange { kind: sp.kind.into(), stime: r.stime, etime: r.etime, ..Default::default() };
         let mut counted = 0f64;
         for link in &links {
             let mut conn = link.open()?;

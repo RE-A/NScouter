@@ -194,3 +194,82 @@ describe('StatsTab', () => {
     expect(screen.getByText('분포 CSV')).toBeTruthy();
   });
 });
+
+describe('StatsTab — 기간 통계', () => {
+  const H = 3_600_000;
+  const MON = Date.UTC(2026, 11, 7); // 월요일 00:00 UTC
+  const preq: StatsRequest = {
+    ...req,
+    title: 'shop 한 주',
+    raw: false,
+    mode: 'period',
+    current: { stime: MON, etime: MON + 2 * 24 * H },
+    baselines: [],
+    weekdays: [1, 2, 3, 4, 5],
+    hour_from: 9,
+    hour_to: 18,
+  };
+  const day = (count: number) => ({ count, errors: 0, error_rate: 0, tps: count / (9 * 3600), avg_ms: 100, p50_ms: 90, p90_ms: 200, p99_ms: 400, max_ms: 900 });
+  const presult: StatsResult = {
+    ...result,
+    id: '2-0',
+    request: preq,
+    raw_path: null,
+    raw_rows: 0,
+    ranges: [0, 1].map(d => ({
+      kind: 'period' as const, day: d, stime: MON + d * 24 * H + 9 * H, etime: MON + d * 24 * H + 18 * H,
+      servers: ['/h/shop-app-1'], slices: 108, slices_done: 108, missing: [], scanned: 10,
+    })),
+    services: [
+      { service: '/many', current: s({ count: 9000, avg_ms: 10 }), baseline: null, days: [day(4000), day(5000)] },
+      { service: '/heavy', current: s({ count: 100, avg_ms: 3000, peak_tps: 0.5 }), baseline: null, days: [day(50), day(50)] },
+    ],
+  };
+  const pjob: JobInfo = { ...job, id: '2-0', title: 'shop 한 주', request: preq };
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      switch (cmd) {
+        case 'stats_jobs': return [pjob];
+        case 'stats_result': return presult;
+        case 'stats_service': return presult.services.find(x => x.service === (args as { service: string }).service);
+        case 'stats_estimate': return { ranges: [], total: 123 };
+        case 'stats_start': return '3-0';
+        case 'get_config': return {};
+        default: throw new Error(cmd);
+      }
+    });
+  });
+
+  it('결과를 열면 견주는 칸 없이 시간 비중 순으로, 줄을 누르면 일별을 펼친다', async () => {
+    render(<StatsTab connected groups={['shop-app']} servers={[]} onOpenTxid={() => {}} />);
+    fireEvent.click(await screen.findByText('shop 한 주'));
+    await screen.findByTitle('/heavy');
+    expect(screen.getByText('평일 · 09–18시')).toBeTruthy();
+    expect(screen.queryByText('판정')).toBeNull();
+    const rows = screen.getAllByRole('row').slice(1);
+    // 건수 × 평균: /heavy 300,000 > /many 90,000
+    expect(rows[0].textContent).toContain('/heavy');
+    expect(rows[0].textContent).toContain('76.9%');
+    fireEvent.click(rows[0]);
+    expect(await screen.findByText('일별 CSV')).toBeTruthy();
+    expect(screen.getAllByText(/^12\/0[78] \(/).length).toBe(2);
+  });
+
+  it('폼 — 기간 통계로 바꾸면 기간·요일·시각을 고르고, 요청에 그대로 실린다', async () => {
+    render(<StatsTab connected groups={['shop-app']} servers={[]} onOpenTxid={() => {}} />);
+    fireEvent.click(screen.getByText('기간 통계'));
+    fireEvent.change(screen.getByPlaceholderText('묶음 이름'), { target: { value: 'shop-app' } });
+    expect(screen.queryByText('과거 구간')).toBeNull();
+    expect(screen.queryByText('원본 트랜잭션도 CSV 로 남기기')).toBeNull();
+    fireEvent.click(screen.getByText('평일'));
+    fireEvent.click(screen.getByText('업무 시간 09–18'));
+    expect(screen.getByText(/평일 · 09–18시/)).toBeTruthy();
+    fireEvent.click(screen.getByText('통계 시작'));
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('stats_start', expect.anything()));
+    const call = vi.mocked(invoke).mock.calls.find(c => c[0] === 'stats_start');
+    const sent = (call?.[1] as { request: StatsRequest }).request;
+    expect(sent).toMatchObject({ mode: 'period', baselines: [], weekdays: [1, 2, 3, 4, 5], hour_from: 9, hour_to: 18, raw: false, groups: ['shop-app'] });
+    expect(sent.current.etime - sent.current.stime).toBe(7 * 24 * H);
+  });
+});

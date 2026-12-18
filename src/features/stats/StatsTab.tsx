@@ -44,6 +44,10 @@ import { parsePresets, type StatsPreset } from './statsPresets';
 import { statsReport } from './statsReport';
 import { parseWidths, type ColId } from './statsTableModel';
 import { draftError, initialDraft, rangeLabel, StatsForm, toRequest, type StatsDraft } from './StatsForm';
+import { coveredSecs, DEFAULT_PERIOD_SORT, dayWindows, isPeriod, periodCsv, periodTotals, sortPeriod, timeFilterText } from './periodModel';
+import { periodReport } from './periodReport';
+import { PeriodTable } from './PeriodTable';
+import { PeriodDetail } from './PeriodDetail';
 import { StatsTable } from './StatsTable';
 import { StatsDetail } from './StatsDetail';
 
@@ -281,21 +285,28 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
     const join = (l: string[]) => l.join(', ');
     // 예전 결과의 «서버 이름 글자» 는 별표 없는 규칙과 같다(포함)
     const pats = r.task_patterns?.length ? r.task_patterns : r.servers;
-    setDraft({
+    const period = isPeriod(r);
+    setDraft(prev => ({
+      mode: period ? 'period' : 'compare',
+      // 다른 쪽 구간은 폼에 있던 것을 그대로 둔다
+      period: period ? r.current : prev.period,
+      weekdays: period ? (r.weekdays ?? []) : prev.weekdays,
+      hourFrom: period ? (r.hour_from ?? 0) : prev.hourFrom,
+      hourTo: period ? (r.hour_from === r.hour_to ? 24 : (r.hour_to ?? 24)) : prev.hourTo,
       title: '',
       targetKind: r.groups.length > 0 ? 'group' : 'rule',
       target: r.groups[0] ?? '',
       rule: r.groups.length > 0 ? '' : pats.join('\n'),
       ruleName: rules.find(x => x.patterns.join('\n') === pats.join('\n'))?.name ?? '',
-      current: r.current,
-      baselines: r.baselines,
+      current: period ? prev.current : r.current,
+      baselines: period ? prev.baselines : r.baselines,
       services: r.services.join('\n'),
       serviceInclude: join(r.service_include),
       serviceExclude: join(r.service_exclude),
       ipInclude: join(r.ip_include),
       ipExclude: join(r.ip_exclude),
       raw: r.raw,
-    });
+    }));
     setShowForm(true);
   }, [rules]);
 
@@ -303,7 +314,12 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
     if (!result) return;
     const r = result.request;
     const name = `stats-${r.groups[0] ?? r.task_patterns?.[0] ?? r.servers[0] ?? 'target'}`;
-    saveCsvExport({ name, stamp: toFileStamp(result.started_at), csv: statsCsv(result.services, judgeRules, result.request.baselines.length, t) })
+    // 기간 통계는 견주는 칸이 없다 — 서비스 한 줄에 그 기간의 값만 (시간 비중 순)
+    const busy = periodTotals(result.services, 0).busy;
+    const csv = isPeriod(r)
+      ? periodCsv(sortPeriod(result.services, DEFAULT_PERIOD_SORT, busy), busy)
+      : statsCsv(result.services, judgeRules, result.request.baselines.length, t);
+    saveCsvExport({ name, stamp: toFileStamp(result.started_at), csv })
       .then(path => setNotice(path))
       .catch(e => setError(String(e)));
   }, [result, judgeRules]);
@@ -321,9 +337,32 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
     [result, judgeRules],
   );
 
+  /** 기간 통계 — 화면 그대로 CSV (표의 거르기·정렬 그대로) */
+  const exportPeriodView = useCallback(
+    (rows: ServiceStats[], busy: number) => {
+      if (!result) return;
+      const r = result.request;
+      const name = `stats-view-${r.groups[0] ?? r.task_patterns?.[0] ?? r.servers[0] ?? 'target'}`;
+      saveCsvExport({ name, stamp: toFileStamp(result.started_at), csv: periodCsv(rows, busy) })
+        .then(path => setNotice(path))
+        .catch(e => setError(String(e)));
+    },
+    [result],
+  );
+
   /** HTML 보고서 — 특이사항 서비스는 추이까지 받아 차트를 넣는다(많으면 앞의 30개) */
   const exportReport = useCallback(() => {
     if (!result) return;
+    if (isPeriod(result.request)) {
+      const r = result.request;
+      const name = `stats-report-${r.groups[0] ?? r.task_patterns?.[0] ?? r.servers[0] ?? 'target'}`;
+      setReporting(true);
+      statsSaveReport(name, toFileStamp(result.started_at), periodReport(result, t))
+        .then(path => setNotice(path))
+        .catch(e => setError(String(e)))
+        .finally(() => setReporting(false));
+      return;
+    }
     setReporting(true);
     const flagged = result.services
       .filter(s => s.current !== null && judge(s, judgeRules).some(f => f !== 'few' && f !== 'gone'))
@@ -365,6 +404,30 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
     [resultId, resultReq, onOpenTxid],
   );
 
+  // 기간 통계 — 날 순번별 창, 훑은 창 전부, 실제로 받은 시간
+  const periodWins = useMemo(() => (result ? dayWindows(result.ranges) : []), [result]);
+  const periodAll = useMemo(
+    () => (result ? result.ranges.filter(r => r.kind === 'period').map(r => ({ stime: r.stime, etime: r.etime })) : []),
+    [result],
+  );
+  const periodSecs = useMemo(() => (result ? coveredSecs(result.ranges) : 0), [result]);
+  const renderPeriodDetail = useCallback(
+    (svc: string) =>
+      resultId && resultReq ? (
+        <PeriodDetail
+          jobId={resultId}
+          service={svc}
+          dayWindows={periodWins}
+          windows={periodAll}
+          tz={resultReq.tz_offset_ms}
+          onOpenTxid={onOpenTxid}
+          onSaved={setNotice}
+          onError={setError}
+        />
+      ) : null,
+    [resultId, resultReq, periodWins, periodAll, onOpenTxid],
+  );
+
   const openJob = jobs.find(j => j.id === openId) ?? null;
   const running = openJob?.status === 'running' ? (progress[openJob.id] ?? openJob.progress) : null;
   const req = openJob?.request ?? result?.request ?? null;
@@ -375,7 +438,7 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
       {/* ── 작업 목록 ── */}
       <aside className="st-card flex w-64 shrink-0 flex-col gap-1 overflow-auto p-2">
         <Button variant={showForm ? 'default' : 'primary'} size="md" onClick={() => setShowForm(true)}>
-          {t('+ 새 비교')}
+          {t('+ 새 통계')}
         </Button>
         <div className="mt-2 px-1 text-micro font-medium tracking-wide text-fg-faint uppercase">{t('지난 결과')}</div>
         {jobs.length === 0 && <p className="p-2 text-small text-fg-dim">{t('지난 결과가 없습니다')}</p>}
@@ -402,6 +465,7 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
               }`}
             >
               <div className="truncate pr-6 text-body font-medium text-fg" title={j.title}>
+                {isPeriod(j.request) && <span className="st-pill st-pill-ref mr-1.5 align-[1px]">{t('기간')}</span>}
                 {j.title}
               </div>
               {/* 지우기 — 올리면 보인다. 도는 작업은 먼저 취소해야 한다 */}
@@ -484,7 +548,24 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
             <div className="st-card flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
               <div className="flex min-w-0 flex-col gap-1">
                 <h2 className="truncate text-title font-semibold text-fg">{openJob?.title ?? result?.request.title}</h2>
-                {req && (
+                {req && isPeriod(req) && (
+                  <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-fg-muted">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="st-pill st-pill-ref">{t('기간')}</span>
+                      {fmt(req.current.stime).slice(0, 16)} – {fmt(req.current.etime).slice(0, 16)}
+                    </span>
+                    <span>{timeFilterText(req.weekdays ?? [], req.hour_from ?? 0, req.hour_to ?? 0, t) || t('매일 · 하루 전체')}</span>
+                    {result && result.ranges.length > 0 && (
+                      <span className="text-fg-dim">
+                        {periodWins.length}
+                        {t('일')} · {Math.round(periodSecs / 3600).toLocaleString()}
+                        {t('시간')} · {t('서버')} {new Set(result.ranges.flatMap(r => r.servers)).size}
+                        {t('대')}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {req && !isPeriod(req) && (
                   <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-fg-muted">
                     <span className="inline-flex items-center gap-1.5" title={termHelp('ref')}>
                       <span className="st-pill st-pill-ref">{t('기준')}</span>
@@ -510,7 +591,12 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
                   </Button>
                 )}
                 {result && (
-                  <Button size="sm" onClick={exportCsv} disabled={result.services.length === 0} title={t('서비스 한 줄에 기준·과거·과거 대비')}>
+                  <Button
+                    size="sm"
+                    onClick={exportCsv}
+                    disabled={result.services.length === 0}
+                    title={isPeriod(result.request) ? t('서비스 한 줄에 그 기간의 값 (시간 비중 순)') : t('서비스 한 줄에 기준·과거·과거 대비')}
+                  >
                     {t('요약 CSV')}
                   </Button>
                 )}
@@ -579,21 +665,37 @@ export const StatsTab = memo(function StatsTab({ connected, groups, servers, onO
                     {t('못 받은 5분 조각이 있습니다')} ({missing}) — {t('그 시간대는 빠진 채로 계산했습니다')}
                   </Warn>
                 )}
-                <StatsTable
-                  rows={pastViewRows}
-                  rules={judgeRules}
-                  selected={service}
-                  onSelect={setService}
-                  detail={renderDetail}
-                  widths={colWidths}
-                  onWidthsChange={w => savePrefs({ colWidths: w })}
-                  onExportView={exportView}
-                />
+                {isPeriod(result.request) ? (
+                  <PeriodTable
+                    rows={result.services}
+                    secs={periodSecs}
+                    selected={service}
+                    onSelect={setService}
+                    detail={renderPeriodDetail}
+                    onExportView={exportPeriodView}
+                  />
+                ) : (
+                  <StatsTable
+                    rows={pastViewRows}
+                    rules={judgeRules}
+                    selected={service}
+                    onSelect={setService}
+                    detail={renderDetail}
+                    widths={colWidths}
+                    onWidthsChange={w => savePrefs({ colWidths: w })}
+                    onExportView={exportView}
+                  />
+                )}
                 <p className="px-1 text-small text-fg-faint">
-                  <button type="button" className="st-help hover:text-fg" title={rulesText(judgeRules)} onClick={() => setShowSettings(true)}>
-                    {t('판정 규칙')}
-                  </button>{' '}
-                  · {t('수집')} {result.collectors.join(' + ')} · {duration(result.finished_at - result.started_at)}
+                  {!isPeriod(result.request) && (
+                    <>
+                      <button type="button" className="st-help hover:text-fg" title={rulesText(judgeRules)} onClick={() => setShowSettings(true)}>
+                        {t('판정 규칙')}
+                      </button>{' '}
+                      ·{' '}
+                    </>
+                  )}
+                  {t('수집')} {result.collectors.join(' + ')} · {duration(result.finished_at - result.started_at)}
                 </p>
               </>
             )}
@@ -693,7 +795,19 @@ function EmptyRanges({ result }: { result: StatsResult }) {
   const noServer = result.ranges.filter(r => r.servers.length === 0);
   const list = [...new Set([...empty, ...noServer])];
   if (list.length === 0) return null;
-  const fmtR = (r: StatsResult['ranges'][number]) => `${r.kind === 'current' ? t('기준') : t('과거')} ${rangeLabel(r)}`;
+  // 기간 통계는 창이 날마다 있어 줄이 길어진다 — 날 수만 적고 날짜는 마우스를 올리면
+  if (isPeriod(result.request)) {
+    return (
+      <Warn>
+        <span className="st-help" title={list.map(r => rangeLabel(r)).join('\n')}>
+          {t('데이터가 하나도 없는 날')} {list.length}
+          {t('일')}
+        </span>{' '}
+        — {t('콜렉터 보관 기간이 지났거나, 그때 대상 서버가 없었거나, 콜렉터와 이 PC 의 시간대가 다를 수 있습니다')}
+      </Warn>
+    );
+  }
+  const fmtR = (r: StatsResult['ranges'][number]) => `${r.kind === 'current' ? t('기준') : r.kind === 'period' ? t('기간') : t('과거')} ${rangeLabel(r)}`;
   return (
     <Warn>
       {t('데이터가 하나도 없는 구간')}: {list.map(fmtR).join(', ')} —{' '}
@@ -709,7 +823,7 @@ function NoData({ result }: { result: StatsResult }) {
   if (none.length === 0 || result.status === 'failed') return null;
   return (
     <Warn>
-      {t('지정한 서비스 중 기준·과거 모두 0건인 것')} ({none.length}): <span className="font-mono">{none.slice(0, 5).join(', ')}{none.length > 5 ? ' …' : ''}</span>
+      {isPeriod(result.request) ? t('지정한 서비스 중 0건인 것') : t('지정한 서비스 중 기준·과거 모두 0건인 것')} ({none.length}): <span className="font-mono">{none.slice(0, 5).join(', ')}{none.length > 5 ? ' …' : ''}</span>
       {' — '}
       {t('이름(대소문자 무시, 완전 일치)을 확인하세요')}
     </Warn>

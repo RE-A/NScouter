@@ -30,6 +30,13 @@ export interface StatsRequest {
   tz_offset_ms: number;
   /** 통계에 들어간 트랜잭션을 원본 CSV 로도 남긴다 (내보내기 폴더) */
   raw: boolean;
+  /** `period` = 기간 통계 (`current` 하나를 넓게, 과거와 견주지 않는다). 없거나 다른 값이면 비교 */
+  mode?: string;
+  /** 기간 통계 — 넣을 요일 (0 = 일요일). 비면 매일 */
+  weekdays?: number[];
+  /** 기간 통계 — 넣을 시각 `[hour_from, hour_to)`. 같으면 하루 전체 */
+  hour_from?: number;
+  hour_to?: number;
 }
 
 export interface Sample {
@@ -56,6 +63,8 @@ export interface StatsSummary {
   /** 0~1 */
   error_rate: number;
   tps: number;
+  /** 가장 붐빈 추이 칸의 TPS (비교 = 5분, 기간 통계 = 1시간). 0.10.6 전 결과에는 없다 */
+  peak_tps?: number;
   avg_ms: number;
   p50_ms: number;
   p90_ms: number;
@@ -94,10 +103,15 @@ export interface ServiceStats {
   baseline: StatsSummary | null;
   /** 과거 구간마다 따로 센 것 (요청의 baselines 순서). 0.9.4 전 결과에는 없다 */
   baseline_days?: DaySummary[];
+  /** 기간 통계 — 날마다 따로 센 것 (결과 `ranges` 의 `day` 순번) */
+  days?: DaySummary[];
 }
 
 export interface RangeCoverage {
-  kind: 'current' | 'baseline';
+  /** `period` = 기간 통계의 하루치 창 */
+  kind: 'current' | 'baseline' | 'period';
+  /** 기간 통계 — 몇 번째 날인가 */
+  day?: number;
   stime: number;
   etime: number;
   servers: string[];
@@ -151,7 +165,7 @@ export interface JobInfo {
 }
 
 export interface Estimate {
-  ranges: { kind: 'current' | 'baseline'; stime: number; etime: number; servers: string[]; count: number }[];
+  ranges: { kind: 'current' | 'baseline' | 'period'; stime: number; etime: number; servers: string[]; count: number }[];
   total: number;
 }
 

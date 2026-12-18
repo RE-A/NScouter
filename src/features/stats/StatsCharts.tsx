@@ -12,13 +12,13 @@ import { cdf, overlay } from './statsSeries';
 import { termHelp } from './statsGlossary';
 
 /** 선 하나 — x 는 0~1, y 는 값(null 이면 끊는다) */
-interface Line {
+export interface Line {
   pts: [number, number | null][];
   color: string;
   dash?: boolean;
 }
 
-interface Plot {
+export interface Plot {
   lines: Line[];
   /** 띠 — (x, 아래, 위) */
   band?: [number, number, number][];
@@ -107,7 +107,7 @@ function draw(canvas: HTMLCanvasElement, p: Plot): void {
   ctx.setLineDash([]);
 }
 
-function Chart({ title, plot, help }: { title: string; plot: Plot; help?: string }) {
+export function Chart({ title, plot, help }: { title: string; plot: Plot; help?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const epoch = useThemeEpoch();
   useEffect(() => {
