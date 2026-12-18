@@ -21,6 +21,12 @@ export interface StatsPreset {
   raw: boolean;
   /** 과거 구간 — (시작 − 현재 시작, 끝 − 현재 끝) ms */
   baselineOffsets: [number, number][];
+  /** 비교 · 기간 통계 (없으면 비교 — 0.10.6 전 묶음) */
+  mode?: StatsDraft['mode'];
+  /** 기간 통계의 요일·시각 거르기. 기간 자체는 남기지 않는다 — 불러온 날의 폼 기간을 쓴다 */
+  weekdays?: number[];
+  hourFrom?: number;
+  hourTo?: number;
 }
 
 export function toPreset(name: string, d: StatsDraft): StatsPreset {
@@ -37,6 +43,10 @@ export function toPreset(name: string, d: StatsDraft): StatsPreset {
     ipExclude: d.ipExclude,
     raw: d.raw,
     baselineOffsets: d.baselines.map(b => [b.stime - d.current.stime, b.etime - d.current.etime]),
+    mode: d.mode,
+    weekdays: d.weekdays,
+    hourFrom: d.hourFrom,
+    hourTo: d.hourTo,
   };
 }
 
@@ -56,10 +66,15 @@ export function applyPreset(d: StatsDraft, p: StatsPreset): StatsDraft {
     ipExclude: p.ipExclude,
     raw: p.raw,
     baselines,
+    mode: p.mode ?? 'compare',
+    weekdays: p.weekdays ?? d.weekdays,
+    hourFrom: p.hourFrom ?? d.hourFrom,
+    hourTo: p.hourTo ?? d.hourTo,
   };
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const hourOf = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 24 ? v : dflt);
 
 /** 설정 파일에서 읽은 것 — 사람이 고칠 수 있는 파일이라 모양을 믿지 않는다. 못 쓰는 것은 버린다 */
 export function parsePresets(raw: unknown): StatsPreset[] {
@@ -88,6 +103,10 @@ export function parsePresets(raw: unknown): StatsPreset[] {
       ipExclude: str(o.ipExclude),
       raw: o.raw === true,
       baselineOffsets: offs,
+      mode: o.mode === 'period' ? 'period' : 'compare',
+      weekdays: Array.isArray(o.weekdays) ? o.weekdays.filter((n): n is number => Number.isInteger(n) && n >= 0 && n <= 6) : [],
+      hourFrom: hourOf(o.hourFrom, 0),
+      hourTo: hourOf(o.hourTo, 24),
     });
   }
   return out;

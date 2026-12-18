@@ -57,6 +57,7 @@ fn request(servers: &[&str]) -> StatsRequest {
         ip_exclude: vec![],
         tz_offset_ms: KST,
         raw: false,
+        ..Default::default()
     }
 }
 

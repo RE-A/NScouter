@@ -29,6 +29,10 @@ impl StatsRange {
 
 /// 구간 하나의 최대 길이 — 하루
 pub const MAX_RANGE_MS: i64 = 24 * 3600 * 1000;
+/// 기간 통계의 최대 길이 — 31일 (한 달)
+pub const MAX_PERIOD_MS: i64 = 31 * MAX_RANGE_MS;
+/// 기간 통계의 추이 칸 — 1시간 (5분 칸으로 한 달이면 서비스마다 8,900칸이 된다)
+pub const PERIOD_SERIES_MS: i64 = 3600 * 1000;
 /// 기준 구간 최대 개수 (하루짜리를 이만큼이면 이미 무거운 작업이다)
 pub const MAX_BASELINES: usize = 14;
 
@@ -61,14 +65,74 @@ pub struct StatsRequest {
     pub tz_offset_ms: i64,
     /// 통계에 들어간 트랜잭션을 원본 CSV 로도 남긴다 (내보내기 폴더)
     pub raw: bool,
+    /// `period` = 기간 통계(과거와 견주지 않고 `current` 하나를 넓게 센다). 비거나 다른 값이면 비교
+    pub mode: String,
+    /// 기간 통계 — 넣을 요일(0 = 일요일 … 6 = 토요일, 화면 시간대). 비면 매일
+    pub weekdays: Vec<u8>,
+    /// 기간 통계 — 넣을 시각 `[hour_from, hour_to)` (화면 시간대, 0~24). 둘이 같으면 하루 전체
+    pub hour_from: u8,
+    pub hour_to: u8,
 }
 
 impl StatsRequest {
+    pub fn is_period(&self) -> bool {
+        self.mode == "period"
+    }
+
+    /// 기간 통계의 창들 — 날마다 고른 요일·시각만 남긴다. (창, 날 순번). 날 순번은 남은 날끼리 0부터.
+    /// 창은 늘 하루 안이라 콜렉터 날짜 폴더 하나에 든다. 시각 거르기는 정시 경계라 5분 조각과도 맞는다
+    pub fn period_ranges(&self) -> Vec<(StatsRange, usize)> {
+        const H: i64 = 3600 * 1000;
+        let (tz, r) = (self.tz_offset_ms, self.current);
+        if r.etime <= r.stime {
+            return Vec::new();
+        }
+        let (from, to) = if self.hour_from == self.hour_to { (0, 24) } else { (self.hour_from as i64, self.hour_to as i64) };
+        let mut day = (r.stime + tz).div_euclid(MAX_RANGE_MS) * MAX_RANGE_MS - tz;
+        let mut out = Vec::new();
+        let mut n = 0usize;
+        while day < r.etime {
+            // 1970-01-01 은 목요일(4)
+            let wd = ((day + tz).div_euclid(MAX_RANGE_MS) + 4).rem_euclid(7) as u8;
+            if self.weekdays.is_empty() || self.weekdays.contains(&wd) {
+                let w = StatsRange { stime: (day + from * H).max(r.stime), etime: (day + to * H).min(r.etime) };
+                if w.etime > w.stime {
+                    out.push((w, n));
+                    n += 1;
+                }
+            }
+            day += MAX_RANGE_MS;
+        }
+        out
+    }
+
     /// 쓸 수 있는 요청인가
     pub fn validate(&self) -> Result<(), String> {
         let blank = |v: &[String]| v.iter().all(|s| s.trim().is_empty());
         if blank(&self.groups) && blank(&self.servers) && blank(&self.task_patterns) {
             return Err("대상(서비스 묶음 또는 서버)을 고르세요".into());
+        }
+        if self.is_period() {
+            let r = self.current;
+            if r.etime <= r.stime {
+                return Err("기간: 끝이 시작보다 앞섭니다".into());
+            }
+            if r.etime - r.stime > MAX_PERIOD_MS {
+                return Err("기간은 31일까지입니다".into());
+            }
+            if self.hour_from > 24 || self.hour_to > 24 || (self.hour_from != self.hour_to && self.hour_from > self.hour_to) {
+                return Err("시각은 0~24시, 시작이 끝보다 앞서야 합니다 (자정을 넘는 시간대는 안 됩니다)".into());
+            }
+            if self.weekdays.iter().any(|d| *d > 6) {
+                return Err("요일은 0(일)~6(토)입니다".into());
+            }
+            if self.raw {
+                return Err("기간 통계는 원본 CSV 를 남기지 않습니다 (한 달이면 수 GB)".into());
+            }
+            if self.period_ranges().is_empty() {
+                return Err("고른 요일·시각에 드는 시간이 기간 안에 없습니다".into());
+            }
+            return Ok(());
         }
         if self.baselines.is_empty() {
             return Err("비교할 과거 구간을 하나 이상 넣으세요".into());
@@ -134,9 +198,22 @@ pub struct Agg {
     pub slowest: Vec<Sample>,
     /// 에러 난 것들 (최근 순)
     pub errored: Vec<Sample>,
+    /// 추이 칸 길이(ms). 0 이면 `SERIES_MS`(5분) — 기간 통계는 1시간
+    pub step: i64,
+    /// 칸 경계를 맞출 시간대(ms) — 1시간 칸이 화면 시각의 정시에 서게 한다
+    pub tz: i64,
 }
 
 impl Agg {
+    /// 추이 칸을 정해 만든다
+    pub fn with_step(step: i64, tz: i64) -> Self {
+        Self { step, tz, ..Self::default() }
+    }
+
+    fn step_ms(&self) -> i64 {
+        if self.step > 0 { self.step } else { SERIES_MS }
+    }
+
     /// 한 건 센다. `sample` 은 표에 남길 때만 만든다 — 대부분은 안 남긴다
     pub fn add(&mut self, x: &XLogPack, sample: impl Fn() -> Sample) {
         let e = x.elapsed.max(0);
@@ -151,7 +228,7 @@ impl Agg {
         self.api_count += x.apicall_count.max(0) as u64;
         self.api_ms += x.apicall_time.max(0) as u64;
         self.cpu_ms += x.cpu.max(0) as u64;
-        let b = self.series.entry(x.end_time - x.end_time.rem_euclid(SERIES_MS)).or_default();
+        let b = self.series.entry(x.end_time - (x.end_time + self.tz).rem_euclid(self.step_ms())).or_default();
         b.count += 1;
         b.sum_ms += e as u64;
         b.max_ms = b.max_ms.max(e);
@@ -167,6 +244,9 @@ impl Agg {
     }
 
     pub fn merge(&mut self, o: &Agg) {
+        if self.step == 0 {
+            (self.step, self.tz) = (o.step, o.tz);
+        }
         self.hist.merge(&o.hist);
         self.errors += o.errors;
         self.sum_ms += o.sum_ms;
@@ -203,6 +283,7 @@ impl Agg {
             errors: self.errors,
             error_rate: per(self.errors),
             tps: if secs > 0.0 { n as f64 / secs } else { 0.0 },
+            peak_tps: self.series.values().map(|b| b.count).max().unwrap_or(0) as f64 / (self.step_ms() as f64 / 1000.0),
             avg_ms: per(self.sum_ms),
             p50_ms: self.hist.percentile(50.0),
             p90_ms: self.hist.percentile(90.0),
@@ -270,6 +351,9 @@ pub struct Summary {
     /// 0~1
     pub error_rate: f64,
     pub tps: f64,
+    /// 가장 붐빈 추이 칸의 TPS (비교 = 5분 칸, 기간 통계 = 1시간 칸). 0.10.6 전 결과에는 없다
+    #[serde(default)]
+    pub peak_tps: f64,
     pub avg_ms: f64,
     pub p50_ms: i32,
     pub p90_ms: i32,
@@ -299,6 +383,9 @@ pub struct ServiceStats {
     /// 그 구간에 한 건도 없었으면 `count == 0`. (0.9.4 전 결과에는 없다)
     #[serde(default)]
     pub baseline_days: Vec<DaySummary>,
+    /// 기간 통계 — 날마다 따로 센 것 (`period_ranges` 의 날 순번). 비교 결과에는 없다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<DaySummary>,
 }
 
 /// 과거 구간 하나의 요약 — 일자별 표용으로 가볍게(추이·분포·표본은 없다)
@@ -362,8 +449,11 @@ impl DayAgg {
 /// 구간 하나를 얼마나 받았나
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RangeCoverage {
-    /// `current` · `baseline`
+    /// `current` · `baseline` · `period`(기간 통계의 하루치 창)
     pub kind: String,
+    /// 기간 통계 — 이 창이 몇 번째 날인가 (`period_ranges` 의 날 순번)
+    #[serde(default)]
+    pub day: usize,
     pub stime: i64,
     pub etime: i64,
     /// 이 구간에 그 대상으로 찾은 서버 이름들
@@ -413,6 +503,9 @@ pub struct Book {
     pub days: HashMap<String, Vec<DayAgg>>,
     /// 서비스 수 상한을 넘어 `OTHER_SERVICE` 로 합친 건수
     pub folded: u64,
+    /// 새 서비스의 추이 칸 (`Agg::step`·`Agg::tz`)
+    pub step: i64,
+    pub tz: i64,
 }
 
 /// 작업 하나에서 따로 셀 서비스 수 상한. URL 에 ID 가 박혀(`/order/12345`) 이름이 끝없이 늘면
@@ -421,6 +514,16 @@ pub const MAX_SERVICES: usize = 5_000;
 pub const OTHER_SERVICE: &str = "(기타 — 서비스 수 상한 초과)";
 
 impl Book {
+    pub fn with_step(step: i64, tz: i64) -> Self {
+        Self { step, tz, ..Self::default() }
+    }
+
+    /// 서비스 하나의 (현재, 기준) 집계 — 없으면 이 책의 추이 칸으로 만든다
+    pub fn entry(&mut self, service: &str) -> &mut (Agg, Agg) {
+        let (step, tz) = (self.step, self.tz);
+        self.by_service.entry(service.to_string()).or_insert_with(|| (Agg::with_step(step, tz), Agg::with_step(step, tz)))
+    }
+
     pub fn merge(&mut self, o: Book) {
         self.folded += o.folded;
         let mut days_of = o.days;
@@ -481,11 +584,40 @@ impl Book {
                     current: (c.count() > 0).then(|| c.summary(cur_secs)),
                     baseline: (b.count() > 0).then(|| b.summary(base_secs)),
                     baseline_days,
+                    days: Vec::new(),
                 }
             })
             .filter(|s| s.current.is_some() || s.baseline.is_some())
             .collect();
         // 현재 건수가 많은 순 — 화면이 다시 줄 세운다
+        out.sort_by(|a, b| {
+            let n = |s: &ServiceStats| s.current.as_ref().map(|c| c.count).unwrap_or(0);
+            n(b).cmp(&n(a)).then_with(|| a.service.cmp(&b.service))
+        });
+        out
+    }
+}
+
+impl Book {
+    /// 기간 통계의 결과로 — 모두 «현재» 쪽에 셌다. `secs` 는 실제로 받은 시간(초) 합,
+    /// `day_secs` 는 날마다 받은 시간(초) — 일별 TPS 에 쓴다
+    pub fn finish_period(self, secs: f64, day_secs: &[f64]) -> Vec<ServiceStats> {
+        let mut days = self.days;
+        let mut out: Vec<ServiceStats> = self
+            .by_service
+            .into_iter()
+            .filter(|(_, (c, _))| c.count() > 0)
+            .map(|(service, (c, _))| {
+                let ds = days.remove(&service).unwrap_or_default();
+                ServiceStats {
+                    days: day_secs.iter().enumerate().map(|(i, secs)| ds.get(i).map(|d| d.summary(*secs)).unwrap_or_default()).collect(),
+                    current: Some(c.summary(secs)),
+                    baseline: None,
+                    baseline_days: Vec::new(),
+                    service,
+                }
+            })
+            .collect();
         out.sort_by(|a, b| {
             let n = |s: &ServiceStats| s.current.as_ref().map(|c| c.count).unwrap_or(0);
             n(b).cmp(&n(a)).then_with(|| a.service.cmp(&b.service))
@@ -538,6 +670,83 @@ mod tests {
         assert!(StatsRequest { current: day_plus, ..ok.clone() }.validate().is_err(), "하루 넘음");
         let back = StatsRange { stime: 10, etime: 5 };
         assert!(StatsRequest { baselines: vec![r, back], ..ok }.validate().is_err(), "거꾸로");
+    }
+
+    const DAY: i64 = MAX_RANGE_MS;
+    const HOUR: i64 = 3_600_000;
+    const KST: i64 = 9 * HOUR;
+
+    /// 2026-12-07(월) 00:00 KST
+    fn monday() -> i64 {
+        // 1970-01-05 이 월요일 — 거기서 7일 배수만큼
+        let base = 4 * DAY - KST;
+        base + ((1_796_000_000_000 - base) / (7 * DAY)) * 7 * DAY
+    }
+
+    fn period(stime: i64, etime: i64) -> StatsRequest {
+        StatsRequest {
+            mode: "period".into(),
+            groups: vec!["order".into()],
+            current: StatsRange { stime, etime },
+            tz_offset_ms: KST,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn 기간_창은_날마다_고른_요일_시각만_남긴다() {
+        let m = monday();
+        assert_eq!((m + KST).rem_euclid(DAY), 0, "화면 시각 자정");
+        assert_eq!(((m + KST).div_euclid(DAY) + 4).rem_euclid(7), 1, "월요일");
+        // 월 12:00 ~ 다음 월 12:00, 평일 09~18시
+        let r = StatsRequest { weekdays: vec![1, 2, 3, 4, 5], hour_from: 9, hour_to: 18, ..period(m + 12 * HOUR, m + 7 * DAY + 12 * HOUR) };
+        let w = r.period_ranges();
+        assert_eq!(w.len(), 6, "월(반나절)·화·수·목·금·다음 월(반나절)");
+        assert_eq!(w[0].0, StatsRange { stime: m + 12 * HOUR, etime: m + 18 * HOUR }, "기간 시작에서 자른다");
+        assert_eq!(w[1].0, StatsRange { stime: m + DAY + 9 * HOUR, etime: m + DAY + 18 * HOUR });
+        assert_eq!(w[5].0, StatsRange { stime: m + 7 * DAY + 9 * HOUR, etime: m + 7 * DAY + 12 * HOUR }, "기간 끝에서 자른다");
+        assert_eq!(w.iter().map(|x| x.1).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5], "남은 날끼리 순번");
+        // 하루 전체·매일
+        let all = period(m, m + 3 * DAY).period_ranges();
+        assert_eq!(all.iter().map(|x| x.0).collect::<Vec<_>>(), (0..3).map(|i| StatsRange { stime: m + i * DAY, etime: m + (i + 1) * DAY }).collect::<Vec<_>>());
+        // 주말만 — 월~금이면 하나도 없다
+        let none = StatsRequest { weekdays: vec![0, 6], ..period(m, m + 5 * DAY) };
+        assert!(none.period_ranges().is_empty());
+        assert!(none.validate().is_err(), "든 시간이 없으면 시작하지 않는다");
+    }
+
+    #[test]
+    fn 기간_요청은_31일_시각_순서_원본_csv_를_본다() {
+        let m = monday();
+        assert!(period(m, m + 31 * DAY).validate().is_ok());
+        assert!(period(m, m + 31 * DAY + 1).validate().is_err(), "31일 넘음");
+        assert!(StatsRequest { hour_from: 18, hour_to: 9, ..period(m, m + DAY) }.validate().is_err(), "자정을 넘는 시간대");
+        assert!(StatsRequest { hour_from: 9, hour_to: 9, ..period(m, m + DAY) }.validate().is_ok(), "같으면 하루 전체");
+        assert!(StatsRequest { raw: true, ..period(m, m + DAY) }.validate().is_err());
+        assert!(StatsRequest { weekdays: vec![7], ..period(m, m + DAY) }.validate().is_err());
+        assert!(period(m, m + DAY).validate().is_ok(), "과거 구간이 없어도 된다");
+    }
+
+    #[test]
+    fn 기간_집계는_1시간_칸을_화면_시각_정시에_맞추고_날마다_센다() {
+        let m = monday();
+        let mut book = Book::with_step(PERIOD_SERIES_MS, KST);
+        for (end, ms, day) in [(m + 9 * HOUR + 1, 100, 0), (m + 9 * HOUR + 59 * 60_000, 300, 0), (m + DAY + 10 * HOUR, 500, 1)] {
+            let r = x(end, end, ms, 0);
+            book.entry("/a").0.add(&r, || sample_of(&r));
+            book.add_day("/a", day, &r);
+        }
+        let mut other = Book::default();
+        other.merge(book);
+        let out = other.finish_period(2.0 * 3600.0, &[3600.0, 3600.0]);
+        assert_eq!(out.len(), 1);
+        let s = out[0].current.as_ref().unwrap();
+        assert_eq!(s.series.iter().map(|p| (p.t, p.count)).collect::<Vec<_>>(), vec![(m + 9 * HOUR, 2), (m + DAY + 10 * HOUR, 1)]);
+        assert!((s.peak_tps - 2.0 / 3600.0).abs() < 1e-12, "가장 붐빈 1시간 칸");
+        assert!((s.tps - 3.0 / 7200.0).abs() < 1e-12);
+        assert_eq!(out[0].days.iter().map(|d| d.count).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(out[0].days[0].avg_ms, 200.0);
+        assert!(out[0].baseline.is_none() && out[0].baseline_days.is_empty());
     }
 
     #[test]

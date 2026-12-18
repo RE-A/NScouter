@@ -95,6 +95,7 @@ fn compact(r: &StatsResult) -> StatsResult {
                 current: strip(&s.current),
                 baseline: strip(&s.baseline),
                 baseline_days: s.baseline_days.clone(),
+                days: s.days.clone(),
             })
             .collect(),
         ..r.clone()
@@ -239,8 +240,18 @@ pub async fn stats_start(app: AppHandle, request: StatsRequest) -> Result<String
         let result = match outcome {
             Ok((ranges, book, collectors)) => {
                 let folded = book.folded;
-                let day_secs: Vec<f64> = ranges.iter().filter(|c| c.kind == "baseline").map(covered_secs).collect();
-                let services = book.finish(secs_of(&ranges, "current"), secs_of(&ranges, "baseline"), &day_secs);
+                let services = if req.is_period() {
+                    // 날마다 받은 시간 — 창이 하루에 하나라 날 순번 = 창 순번이지만, 순번으로 모아 둔다
+                    let n = ranges.iter().map(|c| c.day + 1).max().unwrap_or(0);
+                    let mut day_secs = vec![0.0; n];
+                    for c in ranges.iter().filter(|c| c.kind == "period") {
+                        day_secs[c.day] += covered_secs(c);
+                    }
+                    book.finish_period(secs_of(&ranges, "period"), &day_secs)
+                } else {
+                    let day_secs: Vec<f64> = ranges.iter().filter(|c| c.kind == "baseline").map(covered_secs).collect();
+                    book.finish(secs_of(&ranges, "current"), secs_of(&ranges, "baseline"), &day_secs)
+                };
                 StatsResult {
                 id: id2.clone(),
                 request: req.clone(),
@@ -517,6 +528,9 @@ pub async fn stats_service_rows(app: AppHandle, id: String, service: String) -> 
     let r = result_of(&app, &id).await?;
     if service == model::OTHER_SERVICE {
         return Err("여러 서비스를 합친 줄이라 트랜잭션을 가려낼 수 없습니다".into());
+    }
+    if r.request.is_period() {
+        return Err("기간 통계는 트랜잭션 CSV 를 다시 받지 않습니다 — 기간 전체를 다시 훑어야 합니다. XLog 탭에서 시간을 좁혀 받으세요".into());
     }
     if !r.services.iter().any(|s| s.service == service) {
         return Err(format!("결과에 없는 서비스: {service}"));

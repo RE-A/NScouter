@@ -3,6 +3,7 @@
 // **대상은 하나다.** 서비스 묶음(같은 서비스의 Task 여럿)이나 서버 이름 하나를 고른다. 여러 대를 한 번에
 // 비교하면 어느 서버가 나빠졌는지가 평균에 묻힌다.
 // **기준은 여럿을 합친다.** 지난 며칠의 같은 시각을 넣으면 그 전체가 «과거» 다 — 하루하루와 따로 비교하지 않는다.
+// **기간 통계**(mode = period)는 과거와 견주지 않고 최대 31일을 넓게 센다 — 요일·시각으로 거를 수 있다.
 
 import { memo, useMemo, useState } from 'react';
 import { t } from '../../i18n';
@@ -14,14 +15,30 @@ import { picksByRule } from './taskRule';
 import { termHelp } from './statsGlossary';
 import { applyPreset, toPreset, type StatsPreset } from './statsPresets';
 import { addRanges, lastWeek, offHours, overlaps, recentDays, yesterday } from './statsRanges';
+import {
+  allDay,
+  lastDays,
+  lastMonth,
+  MAX_PERIOD_DAYS,
+  periodWindows,
+  thisMonth,
+  timeFilterText,
+  weekdayName,
+  WEEKDAYS_ALL,
+  WEEKDAYS_END,
+  WEEKDAYS_WORK,
+} from './periodModel';
 
 const DAY = 24 * 3600 * 1000;
 const MAX_BASELINES = 14;
 
 /** 서비스 묶음(설정의 묶기 규칙) · Task 이름 규칙(`shop-app-*`) */
 export type TargetKind = 'group' | 'rule';
+/** 과거와 비교 · 기간 통계 */
+export type StatsMode = 'compare' | 'period';
 
 export interface StatsDraft {
+  mode: StatsMode;
   title: string;
   targetKind: TargetKind;
   /** 서비스 묶음 이름 */
@@ -40,12 +57,20 @@ export interface StatsDraft {
   ipExclude: string;
   /** 통계에 들어간 트랜잭션을 원본 CSV 로도 남긴다 */
   raw: boolean;
+  /** 기간 통계 — 기간 (비교의 기준 구간과 따로 둔다: 오가며 바꿔도 서로 덮지 않는다) */
+  period: StatsRange;
+  /** 기간 통계 — 넣을 요일 (0 = 일요일). 비면 매일 */
+  weekdays: number[];
+  /** 기간 통계 — 넣을 시각 [from, to). 같으면 하루 전체 */
+  hourFrom: number;
+  hourTo: number;
 }
 
-export function initialDraft(now: number): StatsDraft {
+export function initialDraft(now: number, tz = -new Date(now).getTimezoneOffset() * 60_000): StatsDraft {
   // 5분 단위로 내린다 — 조각(5분) 경계와 맞아야 기준 구간과 칸이 어긋나지 않는다
   const end = Math.floor(now / 300_000) * 300_000;
   return {
+    mode: 'compare',
     title: '',
     targetKind: 'group',
     target: '',
@@ -59,6 +84,10 @@ export function initialDraft(now: number): StatsDraft {
     ipInclude: '',
     ipExclude: '',
     raw: false,
+    period: lastDays(now, tz, 7),
+    weekdays: [],
+    hourFrom: 0,
+    hourTo: 24,
   };
 }
 
@@ -77,8 +106,16 @@ function rangeError(r: StatsRange): string | null {
 }
 
 /** 시작할 수 없는 까닭. 없으면 null */
-export function draftError(d: StatsDraft): string | null {
+export function draftError(d: StatsDraft, tz = -new Date().getTimezoneOffset() * 60_000): string | null {
   if (d.targetKind === 'group' ? d.target.trim() === '' : splitList(d.rule).length === 0) return t('대상을 고르세요');
+  if (d.mode === 'period') {
+    const p = d.period;
+    if (!(p.stime > 0 && p.etime > p.stime)) return `${t('기간')}: ${t('시작이 끝보다 앞서야 합니다')}`;
+    if (p.etime - p.stime > MAX_PERIOD_DAYS * DAY) return t('기간은 31일까지입니다');
+    if (!allDay(d.hourFrom, d.hourTo) && d.hourFrom > d.hourTo) return t('시각은 시작이 끝보다 앞서야 합니다 (자정을 넘는 시간대는 안 됩니다)');
+    if (periodWindows(p, tz, d.weekdays, d.hourFrom, d.hourTo).length === 0) return t('고른 요일·시각에 드는 시간이 기간 안에 없습니다');
+    return null;
+  }
   const cur = rangeError(d.current);
   if (cur) return `${t('기준 구간')}: ${cur}`;
   if (d.baselines.length === 0) return t('과거 구간을 하나 이상 넣으세요');
@@ -94,6 +131,28 @@ export function toRequest(d: StatsDraft, tzOffsetMs: number): StatsRequest {
   const rule = splitList(d.rule);
   const target = d.targetKind === 'group' ? d.target.trim() : d.ruleName.trim() || rule.join(', ');
   const fmt = (ms: number) => toLocalInput(ms).replace('T', ' ');
+  if (d.mode === 'period') {
+    const tf = timeFilterText(d.weekdays, d.hourFrom, d.hourTo, t);
+    return {
+      title: d.title.trim() || `${target} ${fmt(d.period.stime).slice(0, 10)}~${fmt(d.period.etime - 1).slice(5, 10)}${tf ? ` ${tf}` : ''}`,
+      groups: d.targetKind === 'group' ? [target] : [],
+      servers: [],
+      task_patterns: d.targetKind === 'rule' ? rule : [],
+      current: d.period,
+      baselines: [],
+      services: splitList(d.services),
+      service_include: splitList(d.serviceInclude),
+      service_exclude: splitList(d.serviceExclude),
+      ip_include: splitList(d.ipInclude),
+      ip_exclude: splitList(d.ipExclude),
+      tz_offset_ms: tzOffsetMs,
+      raw: false,
+      mode: 'period',
+      weekdays: [...new Set(d.weekdays)].sort((a, b) => a - b),
+      hour_from: allDay(d.hourFrom, d.hourTo) ? 0 : d.hourFrom,
+      hour_to: allDay(d.hourFrom, d.hourTo) ? 0 : d.hourTo,
+    };
+  }
   return {
     title: d.title.trim() || `${target} ${fmt(d.current.stime)}`,
     groups: d.targetKind === 'group' ? [target] : [],
@@ -175,7 +234,13 @@ export const StatsForm = memo(function StatsForm({
   );
   const [custom, setCustom] = useState<StatsRange | null>(null);
   const [presetName, setPresetName] = useState('');
-  const error = draftError(d);
+  const error = draftError(d, tzOffsetMs);
+  const period = d.mode === 'period';
+  const windows = useMemo(
+    () => (period ? periodWindows(d.period, tzOffsetMs, d.weekdays, d.hourFrom, d.hourTo) : []),
+    [period, d.period, tzOffsetMs, d.weekdays, d.hourFrom, d.hourTo],
+  );
+  const windowHours = windows.reduce((n, w) => n + (w.etime - w.stime), 0) / 3_600_000;
   const rulePatterns = useMemo(() => splitList(d.rule), [d.rule]);
   const matched = useMemo(() => servers.filter(n => picksByRule(rulePatterns, n)), [servers, rulePatterns]);
   const saved = rules.find(r => r.name === d.ruleName.trim());
@@ -198,6 +263,21 @@ export const StatsForm = memo(function StatsForm({
 
   return (
     <div className="flex max-w-4xl flex-col gap-4">
+      {/* 무엇을 볼 것인가 — 지난 시점과 견주기, 넓은 기간을 그대로 세기 */}
+      <div className="flex items-center gap-1" role="group" aria-label={t('통계 종류')}>
+        {(['compare', 'period'] as StatsMode[]).map(m => (
+          <Button
+            key={m}
+            size="md"
+            aria-pressed={d.mode === m}
+            onClick={() => set('mode', m)}
+            title={m === 'compare' ? t('기준 구간을 지난 시점과 견줍니다 (구간마다 최대 하루)') : t('넓은 기간(최대 31일)을 견주지 않고 서비스별로 셉니다')}
+          >
+            {m === 'compare' ? t('과거와 비교') : t('기간 통계')}
+          </Button>
+        ))}
+      </div>
+
       {/* 조건 묶음 — 대상·서비스·수집 조건·과거 구간 잡는 법. 기준 구간은 그대로 두고 채운다 */}
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-line-strong px-3 py-2">
         <span className="text-small text-fg-dim">{t('조건 묶음')}</span>
@@ -328,78 +408,165 @@ export const StatsForm = memo(function StatsForm({
         )}
       </Section>
 
-      <Section title={t('기준 구간')} hint={t('살펴볼 시점 · 최대 하루')} tag="ref" help={termHelp('ref')}>
-        <RangeInput value={d.current} onChange={v => set('current', v)} />
-      </Section>
+      {period ? (
+        <>
+          <Section title={t('기간')} hint={t('최대 31일 · 과거와 견주지 않고 그대로 셉니다')}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <RangeInput value={d.period} onChange={v => set('period', v)} />
+              <Button size="sm" onClick={() => set('period', lastDays(Date.now(), tzOffsetMs, 7))}>{t('지난 7일')}</Button>
+              <Button size="sm" onClick={() => set('period', lastDays(Date.now(), tzOffsetMs, 30))}>{t('지난 30일')}</Button>
+              <Button size="sm" onClick={() => set('period', lastMonth(Date.now(), tzOffsetMs))}>{t('지난달')}</Button>
+              <Button size="sm" onClick={() => set('period', thisMonth(Date.now(), tzOffsetMs))} title={t('이번 달 1일부터 어제까지')}>
+                {t('이번 달')}
+              </Button>
+            </div>
+            {d.period.etime > Date.now() + 60_000 && (
+              <p className="mt-1.5 text-small text-warn">{t('기간 끝이 지금보다 뒤입니다 — 아직 오지 않은 시간은 0건으로 셉니다')}</p>
+            )}
+          </Section>
 
-      <Section title={t('과거 구간')} hint={t('견줄 지난 시점 · 여러 개를 넣으면 하나로 합칩니다')} tag="past" help={termHelp('past')}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" onClick={() => addBase(yesterday(d.current))}>{t('+ 어제 같은 시각')}</Button>
-          <Button size="sm" onClick={() => addBase(lastWeek(d.current))}>{t('+ 지난주 같은 요일')}</Button>
-          <Button size="sm" onClick={() => addBase(recentDays(d.current, 7))}>{t('+ 최근 7일 같은 시각')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => setCustom(custom ? null : shiftOneDay(d.current))}>
-            {t('+ 직접 입력')}
-          </Button>
-        </div>
-        {custom && (
-          <div className="mt-2 flex items-center gap-2">
-            <RangeInput value={custom} onChange={setCustom} />
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!(custom.etime > custom.stime)}
-              onClick={() => {
-                addBase([custom]);
-                setCustom(null);
-              }}
-            >
-              {t('추가')}
+          <Section title={t('요일 · 시각')} hint={t('고른 요일·시각만 셉니다 — 새벽·주말이 평균을 끌어내리지 않게')}>
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="w-12 text-small text-fg-dim">{t('요일')}</span>
+                {WEEKDAYS_ALL.map(wd => {
+                  const on = d.weekdays.length === 0 || d.weekdays.includes(wd);
+                  return (
+                    <Button
+                      key={wd}
+                      size="sm"
+                      aria-pressed={on}
+                      onClick={() => {
+                        const cur = d.weekdays.length === 0 ? WEEKDAYS_ALL : d.weekdays;
+                        const next = on ? cur.filter(x => x !== wd) : [...cur, wd].sort((a, b) => a - b);
+                        set('weekdays', next.length === 7 ? [] : next);
+                      }}
+                    >
+                      {weekdayName(wd, t)}
+                    </Button>
+                  );
+                })}
+                <span className="mx-1 h-4 w-px bg-line" />
+                <Button size="sm" variant="ghost" onClick={() => set('weekdays', [])}>{t('매일')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => set('weekdays', WEEKDAYS_WORK)}>{t('평일')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => set('weekdays', WEEKDAYS_END)}>{t('주말')}</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="w-12 text-small text-fg-dim">{t('시각')}</span>
+                <select
+                  value={allDay(d.hourFrom, d.hourTo) ? 0 : d.hourFrom}
+                  onChange={e => onChange({ ...d, hourFrom: Number(e.target.value), hourTo: allDay(d.hourFrom, d.hourTo) ? 24 : d.hourTo })}
+                  className={`${inputCls} pr-[26px]`}
+                  aria-label={t('시작 시각')}
+                >
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, '0')}:00
+                    </option>
+                  ))}
+                </select>
+                <span className="text-fg-faint">–</span>
+                <select
+                  value={allDay(d.hourFrom, d.hourTo) ? 24 : d.hourTo}
+                  onChange={e => onChange({ ...d, hourTo: Number(e.target.value), hourFrom: allDay(d.hourFrom, d.hourTo) ? 0 : d.hourFrom })}
+                  className={`${inputCls} pr-[26px]`}
+                  aria-label={t('끝 시각')}
+                >
+                  {Array.from({ length: 24 }, (_, i) => i + 1).map(h => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, '0')}:00
+                    </option>
+                  ))}
+                </select>
+                <span className="mx-1 h-4 w-px bg-line" />
+                <Button size="sm" variant="ghost" onClick={() => onChange({ ...d, hourFrom: 0, hourTo: 24 })}>{t('하루 전체')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => onChange({ ...d, hourFrom: 9, hourTo: 18 })}>{t('업무 시간 09–18')}</Button>
+              </div>
+              <p className="tnum text-small text-fg-muted">
+                {t('들어가는 시간')}: <span className="text-fg">{windows.length}</span>
+                {t('일')} · <span className="text-fg">{Math.round(windowHours).toLocaleString()}</span>
+                {t('시간')}
+                {timeFilterText(d.weekdays, d.hourFrom, d.hourTo, t) && <span className="text-fg-faint"> — {timeFilterText(d.weekdays, d.hourFrom, d.hourTo, t)}</span>}
+              </p>
+            </div>
+          </Section>
+        </>
+      ) : (
+        <>
+        <Section title={t('기준 구간')} hint={t('살펴볼 시점 · 최대 하루')} tag="ref" help={termHelp('ref')}>
+          <RangeInput value={d.current} onChange={v => set('current', v)} />
+        </Section>
+
+        <Section title={t('과거 구간')} hint={t('견줄 지난 시점 · 여러 개를 넣으면 하나로 합칩니다')} tag="past" help={termHelp('past')}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" onClick={() => addBase(yesterday(d.current))}>{t('+ 어제 같은 시각')}</Button>
+            <Button size="sm" onClick={() => addBase(lastWeek(d.current))}>{t('+ 지난주 같은 요일')}</Button>
+            <Button size="sm" onClick={() => addBase(recentDays(d.current, 7))}>{t('+ 최근 7일 같은 시각')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setCustom(custom ? null : shiftOneDay(d.current))}>
+              {t('+ 직접 입력')}
             </Button>
           </div>
-        )}
-        {d.baselines.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {d.baselines.map((b, i) => {
-              const odd = offHours(d.current, b, tzOffsetMs);
-              return (
-                <span
-                  key={`${b.stime}-${b.etime}`}
-                  className={`tnum inline-flex items-center gap-1 rounded border px-2 py-0.5 text-small ${
-                    odd ? 'border-warn/50 text-warn' : 'border-line-control text-fg'
-                  }`}
-                  title={odd ? t('기준 구간과 시각·길이가 달라 피크가 섞일 수 있습니다') : undefined}
-                >
-                  {rangeLabel(b)}
-                  <button
-                    type="button"
-                    className="text-fg-faint hover:text-fg"
-                    onClick={() => set('baselines', d.baselines.filter((_, j) => j !== i))}
-                    aria-label={t('빼기')}
+          {custom && (
+            <div className="mt-2 flex items-center gap-2">
+              <RangeInput value={custom} onChange={setCustom} />
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!(custom.etime > custom.stime)}
+                onClick={() => {
+                  addBase([custom]);
+                  setCustom(null);
+                }}
+              >
+                {t('추가')}
+              </Button>
+            </div>
+          )}
+          {d.baselines.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {d.baselines.map((b, i) => {
+                const odd = offHours(d.current, b, tzOffsetMs);
+                return (
+                  <span
+                    key={`${b.stime}-${b.etime}`}
+                    className={`tnum inline-flex items-center gap-1 rounded border px-2 py-0.5 text-small ${
+                      odd ? 'border-warn/50 text-warn' : 'border-line-control text-fg'
+                    }`}
+                    title={odd ? t('기준 구간과 시각·길이가 달라 피크가 섞일 수 있습니다') : undefined}
                   >
-                    ✕
-                  </button>
-                </span>
-              );
-            })}
-            <button type="button" className="text-small text-fg-dim underline hover:text-fg" onClick={() => set('baselines', [])}>
-              {t('모두 빼기')}
-            </button>
-          </div>
-        )}
-        {d.baselines.some(b => overlaps(b, d.current)) && (
-          <p className="mt-1.5 text-small text-warn">
-            {t('기준 구간과 겹치는 과거 구간이 있습니다 — 같은 트랜잭션이 양쪽에 들어가 차이가 작게 나옵니다')}
-          </p>
-        )}
-        {d.current.etime > Date.now() + 60_000 && (
-          <p className="mt-1.5 text-small text-warn">{t('기준 구간 끝이 지금보다 뒤입니다 — 아직 오지 않은 시간은 0건으로 셉니다')}</p>
-        )}
-        {off && (
-          <p className="mt-1.5 text-small text-warn">
-            {t('기준 구간과 시각·길이가 다른 과거 구간이 있습니다 — 피크·한가한 시간이 섞이면 «느려짐» 이 잘못 뜰 수 있습니다')}
-          </p>
-        )}
-      </Section>
+                    {rangeLabel(b)}
+                    <button
+                      type="button"
+                      className="text-fg-faint hover:text-fg"
+                      onClick={() => set('baselines', d.baselines.filter((_, j) => j !== i))}
+                      aria-label={t('빼기')}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                );
+              })}
+              <button type="button" className="text-small text-fg-dim underline hover:text-fg" onClick={() => set('baselines', [])}>
+                {t('모두 빼기')}
+              </button>
+            </div>
+          )}
+          {d.baselines.some(b => overlaps(b, d.current)) && (
+            <p className="mt-1.5 text-small text-warn">
+              {t('기준 구간과 겹치는 과거 구간이 있습니다 — 같은 트랜잭션이 양쪽에 들어가 차이가 작게 나옵니다')}
+            </p>
+          )}
+          {d.current.etime > Date.now() + 60_000 && (
+            <p className="mt-1.5 text-small text-warn">{t('기준 구간 끝이 지금보다 뒤입니다 — 아직 오지 않은 시간은 0건으로 셉니다')}</p>
+          )}
+          {off && (
+            <p className="mt-1.5 text-small text-warn">
+              {t('기준 구간과 시각·길이가 다른 과거 구간이 있습니다 — 피크·한가한 시간이 섞이면 «느려짐» 이 잘못 뜰 수 있습니다')}
+            </p>
+          )}
+        </Section>
+        </>
+      )}
 
       <div>
         <button
@@ -419,7 +586,7 @@ export const StatsForm = memo(function StatsForm({
                 value={d.services}
                 spellCheck={false}
                 rows={3}
-                placeholder={t('비우면 기준 구간에 찍힌 서비스 전부. 직접 고르려면 한 줄에 하나')}
+                placeholder={period ? t('비우면 기간에 찍힌 서비스 전부. 직접 고르려면 한 줄에 하나') : t('비우면 기준 구간에 찍힌 서비스 전부. 직접 고르려면 한 줄에 하나')}
                 onChange={e => set('services', e.target.value)}
                 className={`${inputCls} min-w-0 flex-1 font-mono`}
               />
@@ -446,13 +613,15 @@ export const StatsForm = memo(function StatsForm({
         )}
       </div>
 
-      <label className="flex items-center gap-2 text-body text-fg-muted">
-        <input type="checkbox" checked={d.raw} onChange={e => set('raw', e.target.checked)} />
-        {t('원본 트랜잭션도 CSV 로 남기기')}
-        <span className="text-small text-fg-faint">
-          {estimate ? `— ${t('약')} ${rawSize(estimate.total)}` : `— ${t('한 건 한 줄, 내보내기 폴더')}`}
-        </span>
-      </label>
+      {!period && (
+        <label className="flex items-center gap-2 text-body text-fg-muted">
+          <input type="checkbox" checked={d.raw} onChange={e => set('raw', e.target.checked)} />
+          {t('원본 트랜잭션도 CSV 로 남기기')}
+          <span className="text-small text-fg-faint">
+            {estimate ? `— ${t('약')} ${rawSize(estimate.total)}` : `— ${t('한 건 한 줄, 내보내기 폴더')}`}
+          </span>
+        </label>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
         <Button variant="primary" size="md" onClick={onStart} disabled={!connected || error !== null || starting}>
